@@ -1,0 +1,21 @@
+{
+  "name": "silvernia-requiem-fps",
+  "private": true,
+  "version": "1.0.0",
+  "description": "SILVERNIA REQUIEM — AAA Victorian Art Nouveau Revolver & Quick-Draw Sabre FPS inspired by Silver Palace",
+  "type": "module",
+  "scripts": {
+    "dev": "vite --host 0.0.0.0 --port 5173",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview --host 0.0.0.0 --port 4173",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "three": "^0.174.0"
+  },
+  "devDependencies": {
+    "@types/three": "^0.174.0",
+    "typescript": "^5.8.2",
+    "vite": "^6.2.0"
+  }
+}
