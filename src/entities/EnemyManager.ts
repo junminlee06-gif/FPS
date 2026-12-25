@@ -183,22 +183,34 @@ export class EnemyManager {
 
     const coatMat = createAnimePbrMaterial({
       color: coatColor,
-      roughness: 0.56,
-      metalness: 0.18,
+      roughness: 0.52,
+      metalness: 0.2,
       emissive: isMirage ? 0x1c587a : 0x000000,
       emissiveIntensity: isMirage ? 0.65 : 0,
       rimColor: isBoss ? (isMirage ? 0x8be8ff : 0xff92a8) : isHuntsman ? 0x6ef0dc : 0x9cd8ff,
-      rimIntensity: 0.68,
+      rimIntensity: 0.72,
+    });
+
+    const clothMat = createAnimePbrMaterial({
+      color: coatColor,
+      roughness: 0.56,
+      metalness: 0.14,
+      emissive: isMirage ? 0x1c587a : 0x000000,
+      emissiveIntensity: isMirage ? 0.65 : 0,
+      rimColor: isBoss ? (isMirage ? 0x8be8ff : 0xff92a8) : isHuntsman ? 0x6ef0dc : 0x9cd8ff,
+      rimIntensity: 0.76,
+      clothWave: true,
+      side: THREE.DoubleSide,
     });
 
     const accentMat = createAnimePbrMaterial({
       color: accentColor,
-      roughness: 0.4,
-      metalness: 0.35,
+      roughness: 0.36,
+      metalness: 0.38,
       emissive: isSentinel || isMirage ? 0x3ebfff : isHuntsman ? 0x1b6e66 : isBoss ? 0x3d0914 : 0x000000,
       emissiveIntensity: isSentinel || isMirage ? 0.95 : isHuntsman ? 0.7 : isBoss ? 0.4 : 0,
       rimColor: 0xffe1a8,
-      rimIntensity: 0.5,
+      rimIntensity: 0.55,
     });
 
     const hairColor =
@@ -214,17 +226,18 @@ export class EnemyManager {
 
     const hairMat = createAnimePbrMaterial({
       color: hairColor,
-      roughness: 0.36,
-      metalness: 0.14,
+      roughness: 0.32,
+      metalness: 0.16,
       rimColor: 0xd6eeff,
-      rimIntensity: 0.8,
+      rimIntensity: 0.85,
+      hairHalo: true,
     });
 
     const faceTex = this.textures.animeFaces[archetype];
     const faceMat = createAnimePbrMaterial({
       color: isMirage ? 0xb5ecff : 0xffffff,
       map: faceTex,
-      roughness: 0.45,
+      roughness: 0.44,
       metalness: 0.04,
       rimColor: 0xffead4,
       rimIntensity: 0.35,
@@ -236,20 +249,34 @@ export class EnemyManager {
       hitMeshes.push(mesh);
     };
 
-    // === LOWER BODY ===
+    // Subtle grounding contact shadow disc right under character boots for crisp anchoring on wet stone!
+    const contactShadow = new THREE.Mesh(
+      new THREE.CircleGeometry(isBoss ? 1.05 : 0.68, 20),
+      new THREE.MeshBasicMaterial({
+        color: 0x03050a,
+        transparent: true,
+        opacity: isMirage ? 0.25 : 0.52,
+        depthWrite: false,
+      }),
+    );
+    contactShadow.rotation.x = -Math.PI / 2;
+    contactShadow.position.y = 0.032;
+    root.add(contactShadow);
+
+    // === LOWER BODY (Billowing Victorian Cloth Shader!) ===
     if (isBoss) {
-      const skirt = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.92, 1.18, 16), coatMat);
+      const skirt = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.94, 1.18, 20, 6), clothMat);
       skirt.position.y = 0.6;
       skirt.castShadow = !isMirage;
       addAnimeOutline(skirt, 1.035);
       bodyGroup.add(skirt);
       registerHitMesh(skirt, 'body');
 
-      const bustle = new THREE.Mesh(new THREE.CylinderGeometry(0.4, 0.78, 0.52, 14), accentMat);
+      const bustle = new THREE.Mesh(new THREE.CylinderGeometry(0.4, 0.78, 0.52, 16), accentMat);
       bustle.position.y = 0.88;
       bodyGroup.add(bustle);
 
-      const hemGold = new THREE.Mesh(new THREE.TorusGeometry(0.9, 0.045, 8, 28), goldMat);
+      const hemGold = new THREE.Mesh(new THREE.TorusGeometry(0.92, 0.045, 8, 32), goldMat);
       hemGold.rotation.x = Math.PI / 2;
       hemGold.position.y = 0.08;
       bodyGroup.add(hemGold);
@@ -263,14 +290,21 @@ export class EnemyManager {
       }
 
       const coatSkirt = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.24, 0.48, 0.82, 12, 1, true, -Math.PI * 0.82, Math.PI * 1.64),
-        coatMat,
+        new THREE.CylinderGeometry(0.24, 0.5, 0.86, 14, 6, true, -Math.PI * 0.82, Math.PI * 1.64),
+        clothMat,
       );
       coatSkirt.position.y = 0.66;
       coatSkirt.rotation.y = Math.PI;
       coatSkirt.castShadow = true;
-      coatMat.side = THREE.DoubleSide;
       bodyGroup.add(coatSkirt);
+    }
+
+    // Flowing Victorian Shoulder Mantle / Wind-Blown Cape on Duelist, Huntsman & Lady Cinder!
+    if (archetype === 'duelist' || isHuntsman || isBoss) {
+      const cape = new THREE.Mesh(new THREE.PlaneGeometry(isBoss ? 1.15 : 0.76, isBoss ? 1.38 : 1.05, 6, 8), clothMat);
+      cape.position.set(0, 0.96, -0.32);
+      cape.rotation.x = 0.16;
+      bodyGroup.add(cape);
     }
 
     // === TORSO ===

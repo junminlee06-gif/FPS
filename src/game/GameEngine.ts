@@ -1,10 +1,14 @@
 import * as THREE from 'three';
 import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
+import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import { AudioEngine } from '../engine/AudioEngine';
+import { CinematicPostShader } from '../engine/CinematicShaders';
+import { createVictorianNightEnvironment } from '../engine/EnvironmentIBL';
 import { createProceduralTextures, ProceduralTextureSet } from '../engine/ProceduralTextures';
+import { updateStylizedShaderTime } from '../engine/StylizedMaterials';
 import { EnemyEntity, EnemyManager } from '../entities/EnemyManager';
 import {
   CombatFeedItem,
@@ -82,6 +86,7 @@ export class GameEngine {
   private readonly camera: THREE.PerspectiveCamera;
   private readonly composer: EffectComposer;
   private readonly bloomPass: UnrealBloomPass;
+  private readonly cinematicPass: ShaderPass;
   private readonly textures: ProceduralTextureSet;
   private readonly plaza: VictorianPlaza;
   private readonly vfx: VfxManager;
@@ -101,6 +106,8 @@ export class GameEngine {
     volume: 0.72,
     fov: 75,
     bloomEnabled: true,
+    reflectionsEnabled: true,
+    graphicsQuality: 'ultra',
   };
 
   // Player state
@@ -148,6 +155,8 @@ export class GameEngine {
   private damageFlash = 0;
   private parryFlash = 0;
   private executeFlash = 0;
+  private bulletTimeLerp = 0;
+  private monocleLerp = 0;
   private hitmarkerKind: 'none' | 'normal' | 'crit' | 'kill' = 'none';
   private hitmarkerTimer = 0;
   private announcement = '';
@@ -169,6 +178,7 @@ export class GameEngine {
   private fpsFrames = 0;
   private pointerLocked = false;
   private disposed = false;
+  private titleWarmupDone = false;
 
   constructor(private readonly canvas: HTMLCanvasElement, private readonly handlers: EngineEventHandlers) {
     this.renderer = new THREE.WebGLRenderer({
@@ -178,29 +188,43 @@ export class GameEngine {
     });
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     this.renderer.setSize(window.innerWidth, window.innerHeight);
-    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.16;
+    this.renderer.toneMapping = THREE.AgXToneMapping;
+    this.renderer.toneMappingExposure = 1.04;
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
     this.scene = new THREE.Scene();
+
+    // Procedural HDR PMREM Victorian Midnight IBL (makes engraved silver, gold, obsidian, and wet stone gleam!)
+    this.scene.environment = createVictorianNightEnvironment(this.renderer);
+    this.scene.environmentIntensity = 0.72;
+
     this.camera = new THREE.PerspectiveCamera(this.settings.fov, window.innerWidth / window.innerHeight, 0.08, 260);
     this.scene.add(this.camera);
 
-    const weaponLight = new THREE.PointLight(0xdbeeff, 1.4, 3.2);
-    weaponLight.position.set(0.2, 0.25, -0.15);
-    this.camera.add(weaponLight);
+    // Subtle dual-tone studio key + rim micro-lights on camera for crisp filigree contrast (zero blowout!)
+    const weaponSilverLight = new THREE.PointLight(0xc8e4ff, 0.45, 3.0);
+    weaponSilverLight.position.set(0.24, 0.28, -0.15);
+    this.camera.add(weaponSilverLight);
 
+    const weaponAmberRim = new THREE.PointLight(0xffb562, 0.38, 2.8);
+    weaponAmberRim.position.set(-0.32, 0.08, -0.2);
+    this.camera.add(weaponAmberRim);
+
+    // Next-Gen Post-Processing Pipeline: Render -> Half-Res Selective Bloom -> AgX ToneMap Output -> Cinematic Grading/CA/Grain
     this.composer = new EffectComposer(this.renderer);
+    this.composer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     this.composer.addPass(new RenderPass(this.scene, this.camera));
     this.bloomPass = new UnrealBloomPass(
-      new THREE.Vector2(window.innerWidth, window.innerHeight),
-      0.52,
-      0.45,
-      0.82,
+      new THREE.Vector2(Math.max(1, Math.floor(window.innerWidth / 2)), Math.max(1, Math.floor(window.innerHeight / 2))),
+      0.44,
+      0.48,
+      1.14,
     );
     this.composer.addPass(this.bloomPass);
     this.composer.addPass(new OutputPass());
+    this.cinematicPass = new ShaderPass(CinematicPostShader);
+    this.composer.addPass(this.cinematicPass);
 
     this.textures = createProceduralTextures();
     this.plaza = new VictorianPlaza(this.scene, this.textures);
@@ -230,9 +254,37 @@ export class GameEngine {
   }
 
   public applySettings(next: Partial<GameSettings>): void {
+    const prevQuality = this.settings.graphicsQuality;
     this.settings = { ...this.settings, ...next };
     this.audio.setVolume(this.settings.volume);
+
+    if (next.graphicsQuality && next.graphicsQuality !== prevQuality) {
+      if (next.graphicsQuality === 'ultra') {
+        this.settings.bloomEnabled = next.bloomEnabled ?? true;
+        this.settings.reflectionsEnabled = next.reflectionsEnabled ?? true;
+        this.cinematicPass.enabled = true;
+        const dpr = Math.min(window.devicePixelRatio, 2);
+        this.renderer.setPixelRatio(dpr);
+        this.composer.setPixelRatio(dpr);
+      } else if (next.graphicsQuality === 'high') {
+        this.settings.bloomEnabled = next.bloomEnabled ?? true;
+        this.settings.reflectionsEnabled = next.reflectionsEnabled ?? true;
+        this.cinematicPass.enabled = true;
+        const dpr = Math.min(window.devicePixelRatio, 1.5);
+        this.renderer.setPixelRatio(dpr);
+        this.composer.setPixelRatio(dpr);
+      } else {
+        this.settings.bloomEnabled = next.bloomEnabled ?? false;
+        this.settings.reflectionsEnabled = next.reflectionsEnabled ?? false;
+        this.cinematicPass.enabled = false;
+        this.renderer.setPixelRatio(1);
+        this.composer.setPixelRatio(1);
+      }
+      this.onResize();
+    }
+
     this.bloomPass.enabled = this.settings.bloomEnabled;
+    this.plaza.setReflectionsEnabled(this.settings.reflectionsEnabled);
   }
 
   public startNewGame(mode: GameMode = this.mode): void {
@@ -301,8 +353,12 @@ export class GameEngine {
     this.weaponRig.aiming = false;
     this.bulletTimeActive = false;
     this.audio.setBulletTime(false);
-    if (document.pointerLockElement === this.canvas) {
-      document.exitPointerLock();
+    if (document.pointerLockElement) {
+      try {
+        document.exitPointerLock();
+      } catch {
+        // Ignore exitPointerLock errors in restricted contexts
+      }
     }
     this.setPhase('paused');
   }
@@ -314,8 +370,12 @@ export class GameEngine {
     this.audio.setBossMusic(false);
     this.audio.setBulletTime(false);
     this.plaza.setEclipseMode(false);
-    if (document.pointerLockElement === this.canvas) {
-      document.exitPointerLock();
+    if (document.pointerLockElement) {
+      try {
+        document.exitPointerLock();
+      } catch {
+        // Ignore exitPointerLock errors in restricted contexts
+      }
     }
     this.setPhase('title');
   }
@@ -1295,6 +1355,7 @@ export class GameEngine {
     const rawDt = Math.min(0.05, (now - this.lastFrameTime) / 1000);
     this.lastFrameTime = now;
     this.elapsed += rawDt;
+    updateStylizedShaderTime(this.elapsed);
 
     this.fpsAccum += rawDt;
     this.fpsFrames++;
@@ -1308,6 +1369,16 @@ export class GameEngine {
     this.parryFlash = Math.max(0, this.parryFlash - rawDt * 2.8);
     this.executeFlash = Math.max(0, this.executeFlash - rawDt * 2.1);
     this.monocleFlash = Math.max(0, this.monocleFlash - rawDt * 1.6);
+    this.bulletTimeLerp = THREE.MathUtils.lerp(
+      this.bulletTimeLerp,
+      this.bulletTimeActive ? 1 : 0,
+      Math.min(1, rawDt * 9),
+    );
+    this.monocleLerp = THREE.MathUtils.lerp(
+      this.monocleLerp,
+      this.monocleActiveTimer > 0 ? 1 : 0,
+      Math.min(1, rawDt * 8),
+    );
     this.hitmarkerTimer = Math.max(0, this.hitmarkerTimer - rawDt);
     this.announcementTimer = Math.max(0, this.announcementTimer - rawDt);
     this.bossCutInTimer = Math.max(0, this.bossCutInTimer - rawDt);
@@ -1392,7 +1463,7 @@ export class GameEngine {
           }
         }
       }
-    } else {
+    } else if (this.phase === 'victory' || this.phase === 'defeat' || !this.titleWarmupDone) {
       const angle = this.elapsed * 0.14;
       this.camera.position.set(Math.sin(angle) * 21, 7.2 + Math.sin(this.elapsed * 0.4) * 0.8, Math.cos(angle) * 21);
       this.camera.lookAt(0, 4.4, -10);
@@ -1402,10 +1473,26 @@ export class GameEngine {
 
     this.weaponRig.root.visible = this.phase === 'playing';
 
-    if (this.settings.bloomEnabled) {
-      this.composer.render();
-    } else {
-      this.renderer.render(this.scene, this.camera);
+    // Drive Cinematic Post-Processing uniforms (chromatic bursts on parry/execute/damage + bullet-time & monocle LUTs)
+    const impactBurst = Math.max(this.parryFlash, this.executeFlash, this.damageFlash);
+    this.cinematicPass.uniforms.uTime.value = this.elapsed;
+    this.cinematicPass.uniforms.uChromatic.value = 0.00075 + impactBurst * 0.0055;
+    this.cinematicPass.uniforms.uBulletTime.value = this.bulletTimeLerp;
+    this.cinematicPass.uniforms.uMonocle.value = this.monocleLerp;
+
+    const shouldRender3D =
+      this.phase === 'playing' ||
+      this.phase === 'victory' ||
+      this.phase === 'defeat' ||
+      (this.phase === 'title' && !this.titleWarmupDone);
+
+    if (shouldRender3D) {
+      if (this.phase === 'title') this.titleWarmupDone = true;
+      if (this.settings.bloomEnabled || this.cinematicPass.enabled) {
+        this.composer.render();
+      } else {
+        this.renderer.render(this.scene, this.camera);
+      }
     }
 
     this.hudEmitAccum += rawDt;
@@ -1524,7 +1611,7 @@ export class GameEngine {
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(w, h);
     this.composer.setSize(w, h);
-    this.bloomPass.setSize(w, h);
+    this.bloomPass.setSize(Math.max(1, Math.floor(w / 2)), Math.max(1, Math.floor(h / 2)));
   };
 
   private onPointerLockChange = (): void => {
@@ -1551,7 +1638,7 @@ export class GameEngine {
   private onMouseDown = (e: MouseEvent): void => {
     if (this.phase !== 'playing') return;
     const targetEl = e.target as HTMLElement | null;
-    if (targetEl && targetEl.closest('dialog, button, input')) return;
+    if (targetEl && targetEl.closest('dialog, button, input, select')) return;
 
     if (!this.pointerLocked) {
       this.requestPointerLock();
@@ -1597,6 +1684,16 @@ export class GameEngine {
   private onKeyDown = (e: KeyboardEvent): void => {
     if (e.repeat) return;
     this.keys.add(e.code);
+
+    if (this.phase === 'paused' && (e.code === 'Escape' || e.code === 'KeyP')) {
+      const settingsOpen = (document.getElementById('settings-dialog') as HTMLDialogElement | null)?.open;
+      const dossierOpen = (document.getElementById('dossier-dialog') as HTMLDialogElement | null)?.open;
+      if (!settingsOpen && !dossierOpen) {
+        e.preventDefault();
+        this.resumeGame();
+      }
+      return;
+    }
 
     if (this.phase !== 'playing') return;
 

@@ -34,17 +34,13 @@ interface RevolverAssembly {
 export class WeaponRig {
   public readonly root = new THREE.Group();
 
-  // Right Hand: "ARGENTUM VI" Silver Revolver
   private rightRev!: RevolverAssembly;
-  // Left Hand: "NOCTIS VI" Obsidian-Gold Twin Revolver (active in 'dual' Eclipse Duet stance!)
   private leftRev!: RevolverAssembly;
   private fanHand = new THREE.Group();
 
-  // Quick-Draw Silver Sabre ("NOCTURNE") parts
   private sabreGroup = new THREE.Group();
   private sabreBladeGlowMat!: THREE.MeshStandardMaterial;
 
-  // Combat state
   public stance: WeaponStance = 'revolver';
   public singleAmmo = 6;
   public singleOvercharged = 0;
@@ -52,15 +48,12 @@ export class WeaponRig {
   public dualOvercharged = 0;
   private dualNextLeft = false;
 
-  // Timers & animation drivers
   private fireCooldown = 0;
   private flourishTimer = 0;
 
-  // Fan the Hammer / Gun-Kata Barrage
   public fanning = false;
   private fanShotTimer = 0;
 
-  // Active Reload
   public reloading = false;
   public reloadProgress = 0;
   public readonly reloadDuration = 1.45;
@@ -69,11 +62,9 @@ export class WeaponRig {
   public reloadLockedOut = false;
   private casingsEjectedThisReload = false;
 
-  // ADS
   public adsAmount = 0;
   public aiming = false;
 
-  // Quick-Draw Sabre / 3-Hit Combo / Parry / Execution
   private sabreAction: 'none' | 'slashL' | 'slashR' | 'slashWave' | 'parry' | 'parrySuccess' | 'execute' = 'none';
   private sabreActionTimer = 0;
   private sabreActionDuration = 0.34;
@@ -83,16 +74,15 @@ export class WeaponRig {
   public parryCooldown = 0;
   public readonly maxParryCooldown = 0.65;
 
-  // Procedural motion inertia
   private swayX = 0;
   private swayY = 0;
   private bobPhase = 0;
 
   constructor(private readonly camera: THREE.Camera, private readonly textures: ProceduralTextureSet) {
-    this.rightRev = this.buildRevolverAssembly('silver');
-    this.leftRev = this.buildRevolverAssembly('obsidian');
+    this.rightRev = this.buildSculptedRevolver('silver');
+    this.leftRev = this.buildSculptedRevolver('obsidian');
     this.buildFanHand();
-    this.buildNocturneSabre();
+    this.buildSculptedNocturneSabre();
 
     this.rightRev.group.position.set(0.2, -0.168, -0.42);
     this.leftRev.group.position.set(-0.24, -0.65, -0.42);
@@ -141,7 +131,13 @@ export class WeaponRig {
     this.updateShellVisuals();
   }
 
-  private buildRevolverAssembly(theme: 'silver' | 'obsidian'): RevolverAssembly {
+  /**
+   * High-craft procedural Victorian Revolver sculpted with beveled ExtrudeGeometry receiver,
+   * curved spur hammer, ventilated octagonal barrel, scalloped 6-round cylinder,
+   * TubeGeometry Art Nouveau trigger guard, Sobel normal-mapped silver filigree & checkered walnut grip,
+   * and tailored Detective leather-gloved hand with ruffled silk cuff!
+   */
+  private buildSculptedRevolver(theme: 'silver' | 'obsidian'): RevolverAssembly {
     const isObsidian = theme === 'obsidian';
     const group = new THREE.Group();
     const spinPivot = new THREE.Group();
@@ -153,111 +149,169 @@ export class WeaponRig {
 
     const bodyMat = new THREE.MeshStandardMaterial({
       map: this.textures.silverFiligree,
-      color: isObsidian ? 0x2a3140 : 0xe6effa,
-      roughness: isObsidian ? 0.26 : 0.2,
-      metalness: 0.92,
+      normalMap: this.textures.silverFiligreeNormal,
+      normalScale: new THREE.Vector2(1.25, 1.25),
+      color: isObsidian ? 0x222938 : 0x9aaac0,
+      roughness: isObsidian ? 0.2 : 0.22,
+      metalness: 0.94,
+      envMapIntensity: isObsidian ? 1.65 : 1.12,
     });
 
     const darkSteelMat = new THREE.MeshStandardMaterial({
-      color: isObsidian ? 0x131722 : 0x263042,
-      roughness: 0.32,
-      metalness: 0.88,
+      color: isObsidian ? 0x10141e : 0x212a3a,
+      roughness: 0.24,
+      metalness: 0.92,
+      envMapIntensity: 1.5,
     });
 
     const goldMat = new THREE.MeshStandardMaterial({
-      color: isObsidian ? 0xf0be60 : 0xd8b162,
-      roughness: 0.22,
-      metalness: 0.94,
+      color: isObsidian ? 0xf2c262 : 0xe2bc6e,
+      roughness: 0.16,
+      metalness: 0.97,
+      envMapIntensity: 1.9,
     });
 
     const walnutMat = new THREE.MeshStandardMaterial({
       map: this.textures.walnutWood,
-      color: isObsidian ? 0x3b1720 : 0x6f432b,
-      roughness: 0.6,
-      metalness: 0.14,
+      normalMap: this.textures.walnutNormal,
+      normalScale: new THREE.Vector2(1.4, 1.4),
+      color: isObsidian ? 0x451b26 : 0x7a482d,
+      roughness: 0.52,
+      metalness: 0.12,
+      envMapIntensity: 0.85,
     });
 
     const silverVeinMat = new THREE.MeshStandardMaterial({
-      color: isObsidian ? 0xffd584 : 0x9ee6ff,
-      emissive: isObsidian ? 0xffa838 : 0x5ccaff,
-      emissiveIntensity: 1.25,
-      roughness: 0.15,
-      metalness: 0.5,
+      color: isObsidian ? 0xffd584 : 0x9ee8ff,
+      emissive: isObsidian ? 0xffa634 : 0x5ccaff,
+      emissiveIntensity: 1.4,
+      roughness: 0.12,
+      metalness: 0.6,
     });
 
     const gloveMat = new THREE.MeshStandardMaterial({
-      color: 0x1a181e,
-      roughness: 0.72,
-      metalness: 0.08,
+      color: 0x19171e,
+      roughness: 0.58,
+      metalness: 0.12,
+      envMapIntensity: 0.75,
     });
 
     const coatCuffMat = new THREE.MeshStandardMaterial({
-      color: 0x162033,
-      roughness: 0.65,
-      metalness: 0.15,
+      color: 0x131d2f,
+      roughness: 0.62,
+      metalness: 0.14,
+    });
+
+    const silkTrimMat = new THREE.MeshStandardMaterial({
+      color: 0xeae5dc,
+      roughness: 0.72,
+      metalness: 0.04,
     });
 
     group.add(spinPivot);
 
-    // Frame / Receiver
-    const receiver = new THREE.Mesh(new THREE.BoxGeometry(0.056, 0.082, 0.155), bodyMat);
-    receiver.position.set(0, 0.015, 0.01);
-    spinPivot.add(receiver);
+    // 1. Beveled Sculpted Revolver Frame Profile (sideways ExtrudeGeometry!)
+    const frameShape = new THREE.Shape();
+    frameShape.moveTo(-0.085, -0.025);
+    frameShape.lineTo(0.068, -0.025);
+    frameShape.quadraticCurveTo(0.095, -0.02, 0.088, 0.032);
+    frameShape.quadraticCurveTo(0.078, 0.072, 0.042, 0.078);
+    frameShape.lineTo(-0.088, 0.078);
+    frameShape.lineTo(-0.088, 0.064);
+    frameShape.lineTo(0.035, 0.064);
+    frameShape.lineTo(0.035, -0.008);
+    frameShape.lineTo(-0.075, -0.008);
+    frameShape.closePath();
 
-    // Top strap + iron sights
-    const topStrap = new THREE.Mesh(new THREE.BoxGeometry(0.032, 0.018, 0.14), bodyMat);
-    topStrap.position.set(0, 0.072, -0.02);
-    spinPivot.add(topStrap);
+    const frameGeo = new THREE.ExtrudeGeometry(frameShape, {
+      depth: 0.036,
+      bevelEnabled: true,
+      bevelThickness: 0.006,
+      bevelSize: 0.005,
+      bevelSegments: 3,
+    });
+    frameGeo.translate(0, 0, -0.018);
+    frameGeo.rotateY(-Math.PI / 2); // Align profile +X along gun +Z rear, -X along -Z barrel!
+    const frameMesh = new THREE.Mesh(frameGeo, bodyMat);
+    spinPivot.add(frameMesh);
 
-    for (const sx of [-0.011, 0.011]) {
-      const rearNotch = new THREE.Mesh(new THREE.BoxGeometry(0.008, 0.014, 0.014), goldMat);
-      rearNotch.position.set(sx, 0.086, 0.044);
+    // Engraved Gold Side-Plate Medallions on frame
+    for (const side of [-1, 1]) {
+      const plate = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.016, 0.004, 16), goldMat);
+      plate.rotation.z = Math.PI / 2;
+      plate.position.set(side * 0.024, 0.014, 0.042);
+      spinPivot.add(plate);
+    }
+
+    // Rear Brass V-Notch Iron Sights
+    for (const sx of [-0.01, 0.01]) {
+      const rearNotch = new THREE.Mesh(new THREE.BoxGeometry(0.006, 0.015, 0.016), goldMat);
+      rearNotch.position.set(sx, 0.086, 0.048);
       spinPivot.add(rearNotch);
     }
 
-    // Hexagonal Engraved Barrel
-    const barrelLen = isObsidian ? 0.25 : 0.28;
-    const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.021, 0.024, barrelLen, 6), bodyMat);
+    // 2. Sculpted Octagonal Tapered Barrel + Ventilated Top Sighting Rib
+    const barrelLen = isObsidian ? 0.255 : 0.285;
+    const barrelCenterZ = -0.082 - barrelLen * 0.5;
+    const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.019, 0.024, barrelLen, 8), bodyMat);
     barrel.rotation.x = Math.PI / 2;
-    barrel.position.set(0, 0.048, -0.07 - barrelLen * 0.5);
+    barrel.position.set(0, 0.049, barrelCenterZ);
     spinPivot.add(barrel);
 
-    const shroud = new THREE.Mesh(new THREE.BoxGeometry(0.026, 0.026, barrelLen * 0.85), darkSteelMat);
-    shroud.position.set(0, 0.022, -0.07 - barrelLen * 0.42);
-    spinPivot.add(shroud);
+    // Ventilated Top Sighting Rib with 5 carved pillars
+    const ribTop = new THREE.Mesh(new THREE.BoxGeometry(0.014, 0.007, barrelLen - 0.015), darkSteelMat);
+    ribTop.position.set(0, 0.075, barrelCenterZ);
+    spinPivot.add(ribTop);
 
-    // Glowing Liquid-Silverium / Golden Conduit Veins
+    for (let v = 0; v < 5; v++) {
+      const vz = -0.105 - v * ((barrelLen - 0.04) / 4.5);
+      const pillar = new THREE.Mesh(new THREE.BoxGeometry(0.01, 0.012, 0.012), goldMat);
+      pillar.position.set(0, 0.068, vz);
+      spinPivot.add(pillar);
+    }
+
+    // Under-barrel Full-Lug Shroud + Ejector Rod Tube
+    const lug = new THREE.Mesh(new THREE.BoxGeometry(0.024, 0.024, barrelLen * 0.88), darkSteelMat);
+    lug.position.set(0, 0.024, barrelCenterZ + 0.012);
+    spinPivot.add(lug);
+
+    const ejectorRod = new THREE.Mesh(new THREE.CylinderGeometry(0.0055, 0.0055, barrelLen * 0.72, 10), goldMat);
+    ejectorRod.rotation.x = Math.PI / 2;
+    ejectorRod.position.set(0, 0.016, barrelCenterZ + 0.025);
+    spinPivot.add(ejectorRod);
+
+    // Recessed Luminous Silverium / Gold Conduit Veins along barrel flats
     for (const side of [-1, 1]) {
-      const vein = new THREE.Mesh(new THREE.BoxGeometry(0.005, 0.009, barrelLen * 0.82), silverVeinMat);
-      vein.position.set(side * 0.021, 0.044, -0.07 - barrelLen * 0.48);
+      const vein = new THREE.Mesh(new THREE.BoxGeometry(0.004, 0.0065, barrelLen * 0.82), silverVeinMat);
+      vein.position.set(side * 0.021, 0.045, barrelCenterZ);
       spinPivot.add(vein);
     }
 
-    // Gold Barrel Band & Front Brass Sight
-    const muzzleZ = -0.07 - barrelLen;
-    const band = new THREE.Mesh(new THREE.CylinderGeometry(0.026, 0.026, 0.02, 8), goldMat);
-    band.rotation.x = Math.PI / 2;
-    band.position.set(0, 0.048, muzzleZ + 0.025);
-    spinPivot.add(band);
+    // Muzzle Crown, Engraved Gold Collar, Brass Target Front Blade & Dark Recessed Bore
+    const muzzleZ = -0.082 - barrelLen;
+    const crownBand = new THREE.Mesh(new THREE.CylinderGeometry(0.0235, 0.0235, 0.022, 12), goldMat);
+    crownBand.rotation.x = Math.PI / 2;
+    crownBand.position.set(0, 0.049, muzzleZ + 0.018);
+    spinPivot.add(crownBand);
 
-    const frontSight = new THREE.Mesh(new THREE.BoxGeometry(0.005, 0.022, 0.018), goldMat);
-    frontSight.position.set(0, 0.076, muzzleZ + 0.02);
+    const frontSight = new THREE.Mesh(new THREE.BoxGeometry(0.004, 0.02, 0.024), goldMat);
+    frontSight.position.set(0, 0.084, muzzleZ + 0.022);
     spinPivot.add(frontSight);
 
     const bore = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.011, 0.011, 0.015, 10),
-      new THREE.MeshBasicMaterial({ color: 0x050608 }),
+      new THREE.CylinderGeometry(0.01, 0.01, 0.02, 12),
+      new THREE.MeshBasicMaterial({ color: 0x040507 }),
     );
     bore.rotation.x = Math.PI / 2;
-    bore.position.set(0, 0.048, muzzleZ);
+    bore.position.set(0, 0.049, muzzleZ + 0.004);
     spinPivot.add(bore);
 
-    // Muzzle marker & Muzzle Flash star
-    muzzleMarker.position.set(0, 0.048, muzzleZ - 0.03);
+    // Muzzle World Marker & Additive Muzzle Flash Star
+    muzzleMarker.position.set(0, 0.049, muzzleZ - 0.03);
     spinPivot.add(muzzleMarker);
 
     const flashGeo = new THREE.OctahedronGeometry(0.095, 0);
-    flashGeo.scale(1.15, 1.15, 2.2);
+    flashGeo.scale(1.15, 1.15, 2.3);
     const flashMat = new THREE.MeshBasicMaterial({
       color: isObsidian ? 0xffcb78 : 0xffd98a,
       transparent: true,
@@ -266,90 +320,143 @@ export class WeaponRig {
       depthWrite: false,
     });
     const muzzleFlashMesh = new THREE.Mesh(flashGeo, flashMat);
-    muzzleFlashMesh.position.set(0, 0.048, muzzleZ - 0.05);
+    muzzleFlashMesh.position.set(0, 0.049, muzzleZ - 0.05);
     spinPivot.add(muzzleFlashMesh);
 
-    // Swing-out 6-Chamber Rotating Cylinder
+    // 3. Swing-out Scalloped 6-Chamber Rotating Fluted Cylinder
     const swingDir = isObsidian ? 1 : -1;
-    cylinderSwingPivot.position.set(swingDir * 0.026, 0.004, -0.02);
+    cylinderSwingPivot.position.set(swingDir * 0.026, 0.004, -0.024);
     spinPivot.add(cylinderSwingPivot);
 
     cylinderDrum.position.set(-swingDir * 0.026, 0.032, 0);
     cylinderSwingPivot.add(cylinderDrum);
 
-    const cylCore = new THREE.Mesh(new THREE.CylinderGeometry(0.038, 0.038, 0.092, 18), bodyMat);
+    const cylCore = new THREE.Mesh(new THREE.CylinderGeometry(0.039, 0.039, 0.096, 24), bodyMat);
     cylCore.rotation.x = Math.PI / 2;
     cylinderDrum.add(cylCore);
 
+    // Gold decorative cylinder ratchet rings
+    for (const cz of [-0.043, 0.043]) {
+      const cRing = new THREE.Mesh(new THREE.TorusGeometry(0.0385, 0.0028, 6, 24), goldMat);
+      cRing.position.z = cz;
+      cylinderDrum.add(cRing);
+    }
+
     for (let i = 0; i < 6; i++) {
       const a = (i / 6) * Math.PI * 2;
-      const flute = new THREE.Mesh(new THREE.BoxGeometry(0.008, 0.008, 0.088), darkSteelMat);
-      flute.position.set(Math.cos(a) * 0.037, Math.sin(a) * 0.037, 0);
-      flute.rotation.z = a;
+      // Fluted dark recessed grooves between chambers
+      const flute = new THREE.Mesh(new THREE.CylinderGeometry(0.0055, 0.0055, 0.076, 8), darkSteelMat);
+      flute.rotation.x = Math.PI / 2;
+      flute.position.set(Math.cos(a + Math.PI / 6) * 0.0375, Math.sin(a + Math.PI / 6) * 0.0375, 0);
       cylinderDrum.add(flute);
 
+      // Visible recessed brass / luminous Silverium cartridge primers at rear of cylinder
       const shell = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.008, 0.008, 0.012, 8),
+        new THREE.CylinderGeometry(0.0085, 0.0085, 0.012, 10),
         new THREE.MeshStandardMaterial({
           color: 0xe6bf68,
           emissive: 0x000000,
           emissiveIntensity: 0,
-          roughness: 0.25,
-          metalness: 0.9,
+          roughness: 0.2,
+          metalness: 0.94,
         }),
       );
       shell.rotation.x = Math.PI / 2;
-      shell.position.set(Math.cos(a) * 0.022, Math.sin(a) * 0.022, 0.047);
+      shell.position.set(Math.cos(a) * 0.0225, Math.sin(a) * 0.0225, 0.048);
       cylinderDrum.add(shell);
       chamberShells.push(shell);
     }
 
-    // Single-Action Hammer
-    hammerPivot.position.set(0, 0.048, 0.068);
-    const hammerSpur = new THREE.Mesh(new THREE.BoxGeometry(0.014, 0.044, 0.022), goldMat);
-    hammerSpur.position.set(0, 0.022, 0.01);
-    hammerSpur.rotation.x = -0.35;
-    hammerPivot.add(hammerSpur);
+    // 4. Sculpted Curved Single-Action Spur Hammer (ExtrudeGeometry!)
+    hammerPivot.position.set(0, 0.048, 0.072);
+    const hamShape = new THREE.Shape();
+    hamShape.moveTo(-0.008, 0);
+    hamShape.lineTo(0.008, 0);
+    hamShape.quadraticCurveTo(0.016, 0.028, 0.026, 0.044);
+    hamShape.lineTo(0.012, 0.048);
+    hamShape.quadraticCurveTo(0.002, 0.032, -0.008, 0.024);
+    hamShape.closePath();
+    const hamGeo = new THREE.ExtrudeGeometry(hamShape, {
+      depth: 0.012,
+      bevelEnabled: true,
+      bevelThickness: 0.002,
+      bevelSize: 0.002,
+      bevelSegments: 2,
+    });
+    hamGeo.translate(0, 0, -0.006);
+    hamGeo.rotateY(-Math.PI / 2);
+    const hamMesh = new THREE.Mesh(hamGeo, goldMat);
+    hammerPivot.add(hamMesh);
     spinPivot.add(hammerPivot);
 
-    // Trigger Guard & Trigger
-    const guard = new THREE.Mesh(new THREE.TorusGeometry(0.026, 0.0045, 6, 14), goldMat);
-    guard.rotation.y = Math.PI / 2;
-    guard.position.set(0, -0.042, 0.004);
-    spinPivot.add(guard);
+    // 5. Ornate Curved Art Nouveau Trigger Guard (TubeGeometry!) & Curved Trigger
+    const guardCurve = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(0, -0.022, -0.046),
+      new THREE.Vector3(0, -0.062, -0.028),
+      new THREE.Vector3(0, -0.068, 0.014),
+      new THREE.Vector3(0, -0.046, 0.044),
+      new THREE.Vector3(0, -0.022, 0.048),
+    ]);
+    const guardMesh = new THREE.Mesh(new THREE.TubeGeometry(guardCurve, 20, 0.0046, 8, false), goldMat);
+    spinPivot.add(guardMesh);
 
-    const trigger = new THREE.Mesh(new THREE.BoxGeometry(0.007, 0.026, 0.008), goldMat);
-    trigger.position.set(0, -0.036, 0.012);
-    trigger.rotation.x = 0.25;
+    const trigger = new THREE.Mesh(new THREE.BoxGeometry(0.006, 0.028, 0.008), goldMat);
+    trigger.position.set(0, -0.04, 0.014);
+    trigger.rotation.x = 0.28;
     spinPivot.add(trigger);
 
-    // Walnut Grip & Gold Pommel
-    const grip = new THREE.Mesh(new THREE.BoxGeometry(0.044, 0.135, 0.062), walnutMat);
-    grip.position.set(0, -0.078, 0.088);
-    grip.rotation.x = 0.34;
-    spinPivot.add(grip);
+    // 6. Contoured Bird's-Head Checkered Walnut Grip (Beveled ExtrudeGeometry!)
+    const gripShape = new THREE.Shape();
+    gripShape.moveTo(0.038, -0.012);
+    gripShape.lineTo(0.088, -0.002);
+    gripShape.quadraticCurveTo(0.128, -0.065, 0.138, -0.142);
+    gripShape.quadraticCurveTo(0.112, -0.168, 0.072, -0.152);
+    gripShape.quadraticCurveTo(0.062, -0.085, 0.038, -0.012);
+    const gripGeo = new THREE.ExtrudeGeometry(gripShape, {
+      depth: 0.034,
+      bevelEnabled: true,
+      bevelThickness: 0.006,
+      bevelSize: 0.005,
+      bevelSegments: 3,
+    });
+    gripGeo.translate(0, 0, -0.017);
+    gripGeo.rotateY(-Math.PI / 2);
+    const gripMesh = new THREE.Mesh(gripGeo, walnutMat);
+    spinPivot.add(gripMesh);
 
-    const pommel = new THREE.Mesh(new THREE.BoxGeometry(0.048, 0.018, 0.068), goldMat);
-    pommel.position.set(0, -0.145, 0.112);
-    pommel.rotation.x = 0.34;
-    spinPivot.add(pommel);
+    // Ornate Gold Butt Cap & Medallion
+    const buttCap = new THREE.Mesh(new THREE.SphereGeometry(0.024, 12, 10), goldMat);
+    buttCap.scale.set(0.95, 0.55, 1.35);
+    buttCap.position.set(0, -0.154, 0.105);
+    spinPivot.add(buttCap);
 
-    // Leather-Gloved Hand & Embroidered Victorian Cuff
+    // 7. Tailored Detective Gloved Hand, Silk Lace Cuff Trim & Embroidered Navy Coat Sleeve
     const handSide = isObsidian ? -1 : 1;
-    const palm = new THREE.Mesh(new THREE.BoxGeometry(0.068, 0.095, 0.085), gloveMat);
-    palm.position.set(handSide * 0.005, -0.085, 0.105);
+    const palm = new THREE.Mesh(new THREE.BoxGeometry(0.068, 0.092, 0.084), gloveMat);
+    palm.position.set(handSide * 0.005, -0.082, 0.105);
     palm.rotation.x = 0.32;
     spinPivot.add(palm);
 
-    const forearm = new THREE.Mesh(new THREE.CylinderGeometry(0.048, 0.058, 0.26, 12), coatCuffMat);
+    // Articulated trigger finger & thumb bolster
+    const finger = new THREE.Mesh(new THREE.CapsuleGeometry(0.011, 0.042, 4, 8), gloveMat);
+    finger.rotation.x = Math.PI / 2 - 0.15;
+    finger.position.set(handSide * 0.028, -0.042, 0.045);
+    spinPivot.add(finger);
+
+    const silkRuffle = new THREE.Mesh(new THREE.CylinderGeometry(0.049, 0.052, 0.026, 14), silkTrimMat);
+    silkRuffle.rotation.x = Math.PI / 2 - 0.16;
+    silkRuffle.position.set(handSide * 0.014, -0.112, 0.138);
+    spinPivot.add(silkRuffle);
+
+    const forearm = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.06, 0.27, 14), coatCuffMat);
     forearm.rotation.x = Math.PI / 2 - 0.16;
-    forearm.position.set(handSide * 0.02, -0.135, 0.245);
+    forearm.position.set(handSide * 0.022, -0.138, 0.258);
     spinPivot.add(forearm);
 
-    const cuffTrim = new THREE.Mesh(new THREE.CylinderGeometry(0.052, 0.052, 0.024, 12), goldMat);
-    cuffTrim.rotation.x = Math.PI / 2 - 0.16;
-    cuffTrim.position.set(handSide * 0.016, -0.116, 0.145);
-    spinPivot.add(cuffTrim);
+    const cuffGold = new THREE.Mesh(new THREE.TorusGeometry(0.052, 0.007, 8, 18), goldMat);
+    cuffGold.position.set(handSide * 0.016, -0.118, 0.156);
+    cuffGold.rotation.x = 0.16;
+    spinPivot.add(cuffGold);
 
     return {
       group,
@@ -371,10 +478,10 @@ export class WeaponRig {
   }
 
   private buildFanHand(): void {
-    const gloveMat = new THREE.MeshStandardMaterial({ color: 0x1a181e, roughness: 0.72, metalness: 0.08 });
-    const coatCuffMat = new THREE.MeshStandardMaterial({ color: 0x162033, roughness: 0.65, metalness: 0.15 });
+    const gloveMat = new THREE.MeshStandardMaterial({ color: 0x19171e, roughness: 0.58, metalness: 0.12 });
+    const coatCuffMat = new THREE.MeshStandardMaterial({ color: 0x131d2f, roughness: 0.62, metalness: 0.14 });
     const fanPalm = new THREE.Mesh(new THREE.BoxGeometry(0.088, 0.026, 0.095), gloveMat);
-    const fanCuff = new THREE.Mesh(new THREE.CylinderGeometry(0.042, 0.05, 0.18, 10), coatCuffMat);
+    const fanCuff = new THREE.Mesh(new THREE.CylinderGeometry(0.042, 0.05, 0.18, 12), coatCuffMat);
     fanCuff.rotation.z = Math.PI / 2;
     fanCuff.position.set(-0.11, -0.01, 0.04);
     this.fanHand.add(fanPalm, fanCuff);
@@ -382,83 +489,112 @@ export class WeaponRig {
     this.rightRev.group.add(this.fanHand);
   }
 
-  private buildNocturneSabre(): void {
+  /**
+   * Sculpted Victorian "NOCTURNE" Silver Sabre with diamond-profile tapering blade,
+   * 3-strand Art Nouveau swept-hilt TubeGeometry basket guard, ribbed grip, and crystal pommel.
+   */
+  private buildSculptedNocturneSabre(): void {
     const bladeSilverMat = new THREE.MeshStandardMaterial({
-      color: 0xeaf4ff,
-      roughness: 0.14,
-      metalness: 0.96,
+      map: this.textures.silverFiligree,
+      normalMap: this.textures.silverFiligreeNormal,
+      normalScale: new THREE.Vector2(0.8, 0.8),
+      color: 0xf0f6ff,
+      roughness: 0.1,
+      metalness: 0.98,
+      envMapIntensity: 2.0,
     });
 
     this.sabreBladeGlowMat = new THREE.MeshStandardMaterial({
-      color: 0xa8e8ff,
-      emissive: 0x62ccff,
-      emissiveIntensity: 1.65,
-      roughness: 0.1,
-      metalness: 0.7,
+      color: 0xb0f0ff,
+      emissive: 0x62d2ff,
+      emissiveIntensity: 1.8,
+      roughness: 0.08,
+      metalness: 0.72,
     });
 
     const goldMat = new THREE.MeshStandardMaterial({
-      color: 0xd4af63,
-      roughness: 0.25,
-      metalness: 0.92,
+      color: 0xe2bc6e,
+      roughness: 0.18,
+      metalness: 0.96,
+      envMapIntensity: 1.9,
     });
 
-    const gloveMat = new THREE.MeshStandardMaterial({
-      color: 0x1a181e,
-      roughness: 0.72,
-      metalness: 0.08,
-    });
+    const gloveMat = new THREE.MeshStandardMaterial({ color: 0x19171e, roughness: 0.58, metalness: 0.12 });
+    const coatCuffMat = new THREE.MeshStandardMaterial({ color: 0x131d2f, roughness: 0.62, metalness: 0.14 });
 
-    const coatCuffMat = new THREE.MeshStandardMaterial({
-      color: 0x162033,
-      roughness: 0.65,
-      metalness: 0.15,
-    });
+    // Diamond cross-section extruded blade!
+    const bladeProfile = new THREE.Shape();
+    bladeProfile.moveTo(0, 0.022);
+    bladeProfile.lineTo(0.0085, 0);
+    bladeProfile.lineTo(0, -0.018);
+    bladeProfile.lineTo(-0.0085, 0);
+    bladeProfile.closePath();
 
-    const bladeCore = new THREE.Mesh(new THREE.BoxGeometry(0.012, 0.032, 0.92), bladeSilverMat);
-    bladeCore.position.set(0, 0, -0.52);
+    const bladeGeo = new THREE.ExtrudeGeometry(bladeProfile, { depth: 0.92, bevelEnabled: false });
+    bladeGeo.translate(0, 0, -0.97);
+    const bladeCore = new THREE.Mesh(bladeGeo, bladeSilverMat);
     this.sabreGroup.add(bladeCore);
 
-    const edgeGlow = new THREE.Mesh(new THREE.BoxGeometry(0.005, 0.012, 0.88), this.sabreBladeGlowMat);
-    edgeGlow.position.set(0, 0.017, -0.51);
+    // Luminous Liquid-Silverium fuller cutting edge
+    const edgeGlow = new THREE.Mesh(new THREE.BoxGeometry(0.0045, 0.01, 0.9), this.sabreBladeGlowMat);
+    edgeGlow.position.set(0, 0.022, -0.52);
     this.sabreGroup.add(edgeGlow);
 
-    const tip = new THREE.Mesh(new THREE.ConeGeometry(0.02, 0.15, 4), bladeSilverMat);
+    // Tapered needle rapier tip
+    const tip = new THREE.Mesh(new THREE.ConeGeometry(0.02, 0.18, 4), bladeSilverMat);
     tip.rotation.x = -Math.PI / 2;
     tip.rotation.z = Math.PI / 4;
-    tip.position.set(0, 0, -1.05);
+    tip.position.set(0, 0.002, -1.06);
     this.sabreGroup.add(tip);
 
-    const crossguard = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.022, 0.026), goldMat);
-    crossguard.position.set(0, 0, -0.055);
-    this.sabreGroup.add(crossguard);
+    // 3-Strand Art Nouveau Swept-Hilt Basket Guard (TubeGeometry!)
+    const guardCurves = [
+      new THREE.CatmullRomCurve3([
+        new THREE.Vector3(0, 0.07, -0.055),
+        new THREE.Vector3(0.055, 0.025, -0.025),
+        new THREE.Vector3(0.045, -0.045, 0.05),
+        new THREE.Vector3(0, -0.025, 0.11),
+      ]),
+      new THREE.CatmullRomCurve3([
+        new THREE.Vector3(0, 0.07, -0.055),
+        new THREE.Vector3(-0.055, 0.025, -0.025),
+        new THREE.Vector3(-0.045, -0.045, 0.05),
+        new THREE.Vector3(0, -0.025, 0.11),
+      ]),
+      new THREE.CatmullRomCurve3([
+        new THREE.Vector3(0, -0.075, -0.055),
+        new THREE.Vector3(0, -0.095, 0.03),
+        new THREE.Vector3(0, -0.025, 0.115),
+      ]),
+    ];
+    for (const c of guardCurves) {
+      this.sabreGroup.add(new THREE.Mesh(new THREE.TubeGeometry(c, 18, 0.006, 8, false), goldMat));
+    }
 
-    const basketArc = new THREE.Mesh(new THREE.TorusGeometry(0.075, 0.007, 8, 20, Math.PI), goldMat);
-    basketArc.rotation.y = Math.PI / 2;
-    basketArc.rotation.x = Math.PI / 2;
-    basketArc.position.set(0, -0.015, 0.015);
-    this.sabreGroup.add(basketArc);
+    const crossQuillon = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.008, 0.16, 10), goldMat);
+    crossQuillon.position.set(0, 0, -0.055);
+    this.sabreGroup.add(crossQuillon);
 
-    const handle = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.018, 0.15, 8), gloveMat);
+    // Ribbed LatheGeometry Handle + Faceted Crystal Pommel
+    const handle = new THREE.Mesh(new THREE.CylinderGeometry(0.015, 0.018, 0.16, 12), gloveMat);
     handle.rotation.x = Math.PI / 2;
     handle.position.set(0, 0, 0.03);
     this.sabreGroup.add(handle);
 
     const pommel = new THREE.Mesh(new THREE.OctahedronGeometry(0.026, 0), goldMat);
-    pommel.position.set(0, 0, 0.115);
+    pommel.position.set(0, 0, 0.12);
     this.sabreGroup.add(pommel);
 
     const hand = new THREE.Mesh(new THREE.BoxGeometry(0.062, 0.064, 0.082), gloveMat);
     hand.position.set(0, -0.01, 0.035);
     this.sabreGroup.add(hand);
 
-    const sleeve = new THREE.Mesh(new THREE.CylinderGeometry(0.044, 0.054, 0.24, 10), coatCuffMat);
+    const sleeve = new THREE.Mesh(new THREE.CylinderGeometry(0.044, 0.054, 0.24, 12), coatCuffMat);
     sleeve.rotation.x = Math.PI / 2;
     sleeve.position.set(-0.02, -0.03, 0.19);
     this.sabreGroup.add(sleeve);
 
-    const sleeveGold = new THREE.Mesh(new THREE.CylinderGeometry(0.048, 0.048, 0.022, 10), goldMat);
-    sleeveGold.rotation.x = Math.PI / 2;
+    const sleeveGold = new THREE.Mesh(new THREE.TorusGeometry(0.048, 0.007, 8, 16), goldMat);
     sleeveGold.position.set(-0.01, -0.02, 0.1);
     this.sabreGroup.add(sleeveGold);
 
@@ -564,7 +700,13 @@ export class WeaponRig {
       const useLeft = this.dualNextLeft;
       this.dualNextLeft = !this.dualNextLeft;
       this.updateShellVisuals();
-      return this.fireSingleAssembly(useLeft ? this.leftRev : this.rightRev, useLeft ? 'left' : 'right', wasOver, isFanShot, true);
+      return this.fireSingleAssembly(
+        useLeft ? this.leftRev : this.rightRev,
+        useLeft ? 'left' : 'right',
+        wasOver,
+        isFanShot,
+        true,
+      );
     }
 
     this.singleAmmo--;
@@ -575,9 +717,6 @@ export class WeaponRig {
     return this.fireSingleAssembly(this.rightRev, 'right', wasOvercharged, isFanShot, false);
   }
 
-  /**
-   * Eclipse Duet RMB signature: Synchronized Twin Salvo firing both Silver & Obsidian revolvers at once!
-   */
   public tryFireTwinSalvo(): RevolverFireResult[] {
     if (this.stance !== 'dual' || this.reloading || this.fireCooldown > 0 || this.dualAmmo <= 0) {
       return [];
@@ -664,10 +803,6 @@ export class WeaponRig {
     this.updateShellVisuals();
   }
 
-  /**
-   * Triggers Quick-Draw Slash (or 3-Hit Combo in Sabre Stance).
-   * Returns `{ triggered, isCrescentWave }` so GameEngine launches the 3rd-hit Silverium Crescent Wave!
-   */
   public triggerQuickSlash(): { triggered: boolean; isCrescentWave: boolean; comboStep: number } {
     if (this.sabreAction === 'execute') return { triggered: false, isCrescentWave: false, comboStep: 0 };
     if (
@@ -737,7 +872,7 @@ export class WeaponRig {
           mat.emissiveIntensity = 0;
         }
       }
-      rev.silverVeinMat.emissiveIntensity = silver > 0 ? 2.6 : 1.0;
+      rev.silverVeinMat.emissiveIntensity = silver > 0 ? 2.5 : 1.15;
       rev.silverVeinMat.color.setHex(silver > 0 ? 0xc2f5ff : defaultVeinHex);
     };
 
@@ -795,7 +930,6 @@ export class WeaponRig {
       if (this.sabreComboResetTimer <= 0) this.sabreComboStep = 0;
     }
 
-    // Fan the Hammer / Gun-Kata rapid barrage
     if (this.fanning) {
       this.fanShotTimer -= dt;
       if (this.ammo <= 0 || this.reloading) {
@@ -808,7 +942,6 @@ export class WeaponRig {
       }
     }
 
-    // Active Reload progression
     if (this.reloading) {
       const rate = this.reloadLockedOut ? 0.72 : 1.0;
       this.reloadProgress += (dt * rate) / this.reloadDuration;
@@ -835,11 +968,9 @@ export class WeaponRig {
       }
     }
 
-    // Smooth ADS lerp (only in single precision revolver mode)
     const targetAds = this.aiming && this.stance === 'revolver' && !this.reloading && !this.fanning ? 1 : 0;
     this.adsAmount = THREE.MathUtils.lerp(this.adsAmount, targetAds, Math.min(1, dt * 16));
 
-    // Sway & bob
     this.swayX = THREE.MathUtils.lerp(this.swayX, 0, Math.min(1, dt * 11));
     this.swayY = THREE.MathUtils.lerp(this.swayY, 0, Math.min(1, dt * 11));
     this.bobPhase += isGrounded && moveSpeedRatio > 0.08 ? dt * (8.5 + moveSpeedRatio * 4.5) : dt * 1.6;
@@ -847,7 +978,6 @@ export class WeaponRig {
     const bobX = Math.cos(this.bobPhase * 0.5) * bobAmp;
     const bobY = Math.abs(Math.sin(this.bobPhase)) * bobAmp * 1.25;
 
-    // Mechanical spring animations for both revolvers
     this.tickAssemblyMechanical(this.rightRev, dt, 1);
     this.tickAssemblyMechanical(this.leftRev, dt, -1);
 
@@ -865,13 +995,12 @@ export class WeaponRig {
           : 1
       : 0;
 
-    // Right Revolver positioning
     const hideRight = this.stance === 'sabre' ? 1 : this.sabreActionTimer > 0 ? 0.55 : 0;
     const rightX =
       this.stance === 'dual'
-        ? 0.24 + hideRight * 0.16
-        : THREE.MathUtils.lerp(0.2, 0.0, this.adsAmount) + hideRight * 0.16;
-    const rightY = THREE.MathUtils.lerp(-0.168, -0.125, this.adsAmount) - hideRight * 0.28;
+        ? 0.215 + hideRight * 0.16
+        : THREE.MathUtils.lerp(0.185, 0.0, this.adsAmount) + hideRight * 0.16;
+    const rightY = THREE.MathUtils.lerp(-0.142, -0.118, this.adsAmount) - hideRight * 0.28;
     const rightZ = THREE.MathUtils.lerp(-0.42, -0.37, this.adsAmount) + this.rightRev.recoilPos;
 
     this.rightRev.group.position.set(rightX + bobX + this.swayX, rightY - bobY + this.swayY, rightZ);
@@ -882,11 +1011,10 @@ export class WeaponRig {
     );
     this.rightRev.spinPivot.rotation.x = flourishX;
 
-    // Left Obsidian Revolver positioning (visible in 'dual' Eclipse Duet stance!)
     const showLeft = this.stance === 'dual' && this.sabreActionTimer <= 0;
-    const targetLeftY = showLeft ? -0.168 - bobY + this.swayY : -0.78;
+    const targetLeftY = showLeft ? -0.142 - bobY + this.swayY : -0.78;
     this.leftRev.group.position.set(
-      -0.24 - bobX + this.swayX,
+      -0.215 - bobX + this.swayX,
       THREE.MathUtils.lerp(this.leftRev.group.position.y, targetLeftY, Math.min(1, dt * 15)),
       -0.42 + this.leftRev.recoilPos,
     );
@@ -904,7 +1032,6 @@ export class WeaponRig {
       this.fanHand.rotation.set(0.2, 0.25, -0.35 + slap * 0.45);
     }
 
-    // Quick-Draw Sabre ("Nocturne") Animation State Machine
     if (this.sabreActionTimer > 0) {
       this.sabreActionTimer = Math.max(0, this.sabreActionTimer - dt);
       const p = 1 - this.sabreActionTimer / this.sabreActionDuration;
@@ -919,7 +1046,6 @@ export class WeaponRig {
         this.sabreBladeGlowMat.emissive.setHex(0x62ccff);
         this.sabreBladeGlowMat.emissiveIntensity = 2.4;
       } else if (this.sabreAction === 'slashWave') {
-        // 3rd-Hit Horizontal Luminous Silverium Crescent Finisher!
         const sweep = THREE.MathUtils.lerp(-0.78, 0.78, Math.min(1, p * 1.25));
         this.sabreGroup.position.set(sweep, -0.05, -0.46 - Math.sin(p * Math.PI) * 0.15);
         this.sabreGroup.rotation.set(0.05, -sweep * 2.1, -Math.PI * 0.48);

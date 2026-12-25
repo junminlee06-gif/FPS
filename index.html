@@ -437,6 +437,20 @@
               <input id="set-fov" type="range" min="65" max="100" step="1" value="75" />
             </label>
 
+            <label class="setting-row" for="set-quality">
+              <span>그래픽 품질 (GRAPHICS PRESET)</span>
+              <select id="set-quality" class="setting-select">
+                <option value="ultra" selected>ULTRA · 실시간 수면 반사 + 시네마틱 셰이더</option>
+                <option value="high">HIGH · 균형형 HDR + 블룸</option>
+                <option value="performance">PERFORMANCE · 고속 프레임</option>
+              </select>
+            </label>
+
+            <label class="setting-toggle" for="set-reflections">
+              <span>실시간 젖은 석판 반사 (Planar Reflections)</span>
+              <input id="set-reflections" type="checkbox" checked />
+            </label>
+
             <label class="setting-toggle" for="set-bloom">
               <span>실버리움 블룸 (Post-Processing Bloom)</span>
               <input id="set-bloom" type="checkbox" checked />

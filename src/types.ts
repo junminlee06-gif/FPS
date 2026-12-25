@@ -6,11 +6,15 @@ export type WeaponStance = 'revolver' | 'dual' | 'sabre';
 export type StyleRank = 'D' | 'C' | 'B' | 'A' | 'S' | 'SS' | 'SSS';
 export type EnemyArchetype = 'marksman' | 'duelist' | 'sentinel' | 'huntsman' | 'boss';
 
+export type GraphicsQuality = 'ultra' | 'high' | 'performance';
+
 export interface GameSettings {
   sensitivity: number;
   volume: number;
   fov: number;
   bloomEnabled: boolean;
+  reflectionsEnabled: boolean;
+  graphicsQuality: GraphicsQuality;
 }
 
 export interface WorldBoxCollider {

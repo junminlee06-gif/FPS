@@ -3,14 +3,17 @@ import * as THREE from 'three';
 export interface ProceduralTextureSet {
   cobblestoneDiffuse: THREE.CanvasTexture;
   cobblestoneRoughness: THREE.CanvasTexture;
-  cobblestoneBump: THREE.CanvasTexture;
+  cobblestoneNormal: THREE.CanvasTexture;
+  puddleMask: THREE.CanvasTexture;
   masonryDiffuse: THREE.CanvasTexture;
-  masonryBump: THREE.CanvasTexture;
+  masonryNormal: THREE.CanvasTexture;
   facadeWindows: THREE.CanvasTexture;
   stainedGlass: THREE.CanvasTexture;
   clockDial: THREE.CanvasTexture;
   silverFiligree: THREE.CanvasTexture;
+  silverFiligreeNormal: THREE.CanvasTexture;
   walnutWood: THREE.CanvasTexture;
+  walnutNormal: THREE.CanvasTexture;
   animeFaces: {
     marksman: THREE.CanvasTexture;
     duelist: THREE.CanvasTexture;
@@ -32,7 +35,7 @@ function configureRepeat(tex: THREE.CanvasTexture, rx: number, ry: number, srgb 
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
   tex.repeat.set(rx, ry);
-  tex.anisotropy = 8;
+  tex.anisotropy = 16;
   if (srgb) tex.colorSpace = THREE.SRGBColorSpace;
   tex.needsUpdate = true;
   return tex;
@@ -43,23 +46,75 @@ function seededNoise(x: number, y: number): number {
   return n - Math.floor(n);
 }
 
+/**
+ * Converts a grayscale height canvas into a true Tangent-Space Normal Map using a 3x3 Sobel filter.
+ * This lets HDR IBL + point lights catch crisp micro-bevels across cobblestones, masonry, engraved silver, and walnut grips.
+ */
+function heightCanvasToNormalCanvas(heightCanvas: HTMLCanvasElement, strength = 2.6): HTMLCanvasElement {
+  const w = heightCanvas.width;
+  const h = heightCanvas.height;
+  const srcCtx = heightCanvas.getContext('2d')!;
+  const src = srcCtx.getImageData(0, 0, w, h).data;
+
+  const [outCanvas, outCtx] = makeCanvas(w, h);
+  const outImg = outCtx.createImageData(w, h);
+  const dst = outImg.data;
+
+  const sample = (x: number, y: number): number => {
+    const wx = ((x % w) + w) % w;
+    const wy = ((y % h) + h) % h;
+    return src[(wy * w + wx) * 4] / 255;
+  };
+
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const tl = sample(x - 1, y - 1);
+      const t = sample(x, y - 1);
+      const tr = sample(x + 1, y - 1);
+      const l = sample(x - 1, y);
+      const r = sample(x + 1, y);
+      const bl = sample(x - 1, y + 1);
+      const b = sample(x, y + 1);
+      const br = sample(x + 1, y + 1);
+
+      const dx = (tr + 2 * r + br - (tl + 2 * l + bl)) * strength;
+      const dy = (bl + 2 * b + br - (tl + 2 * t + tr)) * strength;
+      const dz = 1.0;
+      const invLen = 1 / Math.sqrt(dx * dx + dy * dy + dz * dz);
+
+      const idx = (y * w + x) * 4;
+      dst[idx] = Math.round((-dx * invLen * 0.5 + 0.5) * 255);
+      dst[idx + 1] = Math.round((-dy * invLen * 0.5 + 0.5) * 255);
+      dst[idx + 2] = Math.round((dz * invLen * 0.5 + 0.5) * 255);
+      dst[idx + 3] = 255;
+    }
+  }
+
+  outCtx.putImageData(outImg, 0, 0);
+  return outCanvas;
+}
+
 function createCobblestoneTextures(): {
   diffuse: THREE.CanvasTexture;
   roughness: THREE.CanvasTexture;
-  bump: THREE.CanvasTexture;
+  normal: THREE.CanvasTexture;
+  puddleMask: THREE.CanvasTexture;
 } {
   const size = 512;
   const [cDiff, ctxD] = makeCanvas(size, size);
   const [cRough, ctxR] = makeCanvas(size, size);
-  const [cBump, ctxB] = makeCanvas(size, size);
+  const [cHeight, ctxH] = makeCanvas(size, size);
+  const [cPuddle, ctxP] = makeCanvas(size, size);
 
-  // Mortar base (wet dark slate)
-  ctxD.fillStyle = '#141923';
+  // Dark rain-soaked mortar grooves
+  ctxD.fillStyle = '#0d111a';
   ctxD.fillRect(0, 0, size, size);
-  ctxR.fillStyle = '#242424'; // wet grooves
+  ctxR.fillStyle = '#101010';
   ctxR.fillRect(0, 0, size, size);
-  ctxB.fillStyle = '#181818';
-  ctxB.fillRect(0, 0, size, size);
+  ctxH.fillStyle = '#121212';
+  ctxH.fillRect(0, 0, size, size);
+  ctxP.fillStyle = '#000000';
+  ctxP.fillRect(0, 0, size, size);
 
   const rows = 16;
   const rowH = size / rows;
@@ -73,36 +128,49 @@ function createCobblestoneTextures(): {
       const seed = seededNoise(col + row * 19.3, row * 7.1);
       const x = col * colW + offset;
       const y = row * rowH;
-      const pad = 2.6;
+      const pad = 2.4;
       const bw = colW - pad * 2;
       const bh = rowH - pad * 2;
 
-      // Subtle cool slate + mossy Victorian undertone
-      const lum = Math.floor(38 + seed * 26);
-      const blueTint = Math.floor(lum * 1.18);
-      const warmTint = seed > 0.78 ? 10 : 0;
-      ctxD.fillStyle = `rgb(${lum + warmTint}, ${lum + 4}, ${blueTint})`;
+      const puddleVal =
+        Math.sin((x / size) * Math.PI * 2) * Math.cos((y / size) * Math.PI * 2) +
+        0.55 * Math.sin(((x + y) / size) * Math.PI * 4);
+      const wetness = Math.max(0, Math.min(1, (puddleVal + 0.15) * 0.85));
+
+      // Wet cobblestones darken significantly (physically accurate wet albedo darkening!)
+      const darkFactor = 1.0 - wetness * 0.42;
+      const lum = Math.floor((42 + seed * 30) * darkFactor);
+      const blueTint = Math.floor(lum * 1.24);
+      const warmTint = seed > 0.76 ? Math.floor(11 * darkFactor) : 0;
+
+      const stoneGrad = ctxD.createLinearGradient(x + pad, y + pad, x + pad + bw, y + pad + bh);
+      stoneGrad.addColorStop(0, `rgb(${lum + warmTint + 8}, ${lum + 10}, ${blueTint + 10})`);
+      stoneGrad.addColorStop(1, `rgb(${Math.max(8, lum - 6)}, ${Math.max(10, lum - 4)}, ${Math.max(14, blueTint - 6)})`);
+      ctxD.fillStyle = stoneGrad;
 
       ctxD.beginPath();
       ctxD.roundRect(x + pad, y + pad, bw, bh, 5);
       ctxD.fill();
 
-      // Subtle stone highlight rim
-      ctxD.strokeStyle = `rgba(175, 200, 230, ${0.08 + seed * 0.08})`;
-      ctxD.lineWidth = 1.2;
-      ctxD.stroke();
+      // Domed height profile for Sobel normal map (flattened where standing water fills crevices!)
+      const hPeak = Math.floor((185 + seed * 60) * (1 - wetness * 0.55) + wetness * 110);
+      const hGrad = ctxH.createRadialGradient(
+        x + colW * 0.5,
+        y + rowH * 0.5,
+        2,
+        x + colW * 0.5,
+        y + rowH * 0.5,
+        bw * 0.65,
+      );
+      hGrad.addColorStop(0, `rgb(${hPeak},${hPeak},${hPeak})`);
+      hGrad.addColorStop(1, `rgb(${Math.floor(hPeak * 0.42)},${Math.floor(hPeak * 0.42)},${Math.floor(hPeak * 0.42)})`);
+      ctxH.fillStyle = hGrad;
+      ctxH.beginPath();
+      ctxH.roundRect(x + pad + 1, y + pad + 1, bw - 2, bh - 2, 5);
+      ctxH.fill();
 
-      // Bump height
-      const bumpVal = Math.floor(150 + seed * 90);
-      ctxB.fillStyle = `rgb(${bumpVal},${bumpVal},${bumpVal})`;
-      ctxB.beginPath();
-      ctxB.roundRect(x + pad + 1, y + pad + 1, bw - 2, bh - 2, 4);
-      ctxB.fill();
-
-      // Roughness (wet rain puddles = very glossy dark values, dry stone tops = mid gray)
-      const puddleNoise = Math.sin(x * 0.025) * Math.cos(y * 0.025) + Math.sin((x + y) * 0.015);
-      const isPuddle = puddleNoise > 0.35;
-      const rVal = isPuddle ? Math.floor(18 + seed * 22) : Math.floor(80 + seed * 75);
+      // Roughness: mirror-smooth in puddles (0.06..0.14), damp sheen on stone tops (0.28..0.46)
+      const rVal = Math.floor((1 - wetness) * (74 + seed * 48) + wetness * (14 + seed * 14));
       ctxR.fillStyle = `rgb(${rVal},${rVal},${rVal})`;
       ctxR.beginPath();
       ctxR.roundRect(x + pad, y + pad, bw, bh, 4);
@@ -110,29 +178,42 @@ function createCobblestoneTextures(): {
     }
   }
 
-  // Add subtle rain sheen streaks over puddles
-  const grad = ctxR.createRadialGradient(size * 0.35, size * 0.6, 10, size * 0.35, size * 0.6, size * 0.38);
-  grad.addColorStop(0, 'rgba(10,10,10,0.75)');
-  grad.addColorStop(1, 'rgba(10,10,10,0)');
-  ctxR.fillStyle = grad;
-  ctxR.fillRect(0, 0, size, size);
+  // Smooth large-scale organic rainwater puddles across the plaza floor
+  const puddleCenters: [number, number, number][] = [
+    [0.24, 0.28, 0.24],
+    [0.72, 0.22, 0.2],
+    [0.5, 0.56, 0.27],
+    [0.18, 0.78, 0.22],
+    [0.82, 0.74, 0.23],
+  ];
+  for (const [px, py, pr] of puddleCenters) {
+    const g = ctxP.createRadialGradient(px * size, py * size, size * 0.03, px * size, py * size, pr * size);
+    g.addColorStop(0, 'rgba(255,255,255,0.95)');
+    g.addColorStop(0.55, 'rgba(210,210,210,0.68)');
+    g.addColorStop(1, 'rgba(0,0,0,0)');
+    ctxP.fillStyle = g;
+    ctxP.fillRect(0, 0, size, size);
+  }
+
+  const normalCanvas = heightCanvasToNormalCanvas(cHeight, 3.2);
 
   return {
     diffuse: configureRepeat(new THREE.CanvasTexture(cDiff), 14, 14, true),
     roughness: configureRepeat(new THREE.CanvasTexture(cRough), 14, 14, false),
-    bump: configureRepeat(new THREE.CanvasTexture(cBump), 14, 14, false),
+    normal: configureRepeat(new THREE.CanvasTexture(normalCanvas), 14, 14, false),
+    puddleMask: configureRepeat(new THREE.CanvasTexture(cPuddle), 3, 3, false),
   };
 }
 
-function createMasonryTextures(): { diffuse: THREE.CanvasTexture; bump: THREE.CanvasTexture } {
+function createMasonryTextures(): { diffuse: THREE.CanvasTexture; normal: THREE.CanvasTexture } {
   const size = 512;
   const [cD, ctxD] = makeCanvas(size, size);
-  const [cB, ctxB] = makeCanvas(size, size);
+  const [cH, ctxH] = makeCanvas(size, size);
 
-  ctxD.fillStyle = '#1b202b';
+  ctxD.fillStyle = '#151a24';
   ctxD.fillRect(0, 0, size, size);
-  ctxB.fillStyle = '#303030';
-  ctxB.fillRect(0, 0, size, size);
+  ctxH.fillStyle = '#222222';
+  ctxH.fillRect(0, 0, size, size);
 
   const rows = 8;
   const cols = 4;
@@ -145,25 +226,28 @@ function createMasonryTextures(): { diffuse: THREE.CanvasTexture; bump: THREE.Ca
       const n = seededNoise(c * 5.2 + r, r * 11.7);
       const x = c * cw + off;
       const y = r * rh;
-      const base = Math.floor(42 + n * 24);
-      ctxD.fillStyle = `rgb(${base + 2}, ${base + 6}, ${base + 15})`;
+      const base = Math.floor(38 + n * 24);
+      ctxD.fillStyle = `rgb(${base + 2}, ${base + 7}, ${base + 16})`;
       ctxD.fillRect(x + 2, y + 2, cw - 4, rh - 4);
 
-      // Subtle Art Nouveau carved horizontal trim every 4th row
+      // Subtle weathered rain streak patina
+      ctxD.fillStyle = `rgba(10, 14, 22, ${0.14 + n * 0.14})`;
+      ctxD.fillRect(x + 2, y + rh - 14, cw - 4, 12);
+
       if (r % 4 === 0) {
-        ctxD.fillStyle = 'rgba(196, 160, 92, 0.22)';
+        ctxD.fillStyle = 'rgba(206, 168, 96, 0.32)';
         ctxD.fillRect(x + 2, y + 4, cw - 4, 4);
       }
 
-      const bv = Math.floor(170 + n * 60);
-      ctxB.fillStyle = `rgb(${bv},${bv},${bv})`;
-      ctxB.fillRect(x + 3, y + 3, cw - 6, rh - 6);
+      const bv = Math.floor(175 + n * 65);
+      ctxH.fillStyle = `rgb(${bv},${bv},${bv})`;
+      ctxH.fillRect(x + 3, y + 3, cw - 6, rh - 6);
     }
   }
 
   return {
     diffuse: configureRepeat(new THREE.CanvasTexture(cD), 2, 2, true),
-    bump: configureRepeat(new THREE.CanvasTexture(cB), 2, 2, false),
+    normal: configureRepeat(new THREE.CanvasTexture(heightCanvasToNormalCanvas(cH, 2.8)), 2, 2, false),
   };
 }
 
@@ -172,20 +256,24 @@ function createFacadeWindowsTexture(): THREE.CanvasTexture {
   const h = 512;
   const [canvas, ctx] = makeCanvas(w, h);
 
-  // Dark Victorian limestone facade
-  ctx.fillStyle = '#202633';
+  ctx.fillStyle = '#1c222f';
   ctx.fillRect(0, 0, w, h);
 
-  // Horizontal cornices with muted antique gold lines
-  for (let row = 0; row < 3; row++) {
-    const y = row * (h / 3);
-    ctx.fillStyle = '#171c26';
-    ctx.fillRect(0, y, w, 16);
-    ctx.fillStyle = 'rgba(201, 162, 89, 0.35)';
-    ctx.fillRect(0, y + 14, w, 3);
+  // Subtle ashlar stone horizontal courses
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.025)';
+  for (let y = 0; y < h; y += 22) {
+    ctx.fillRect(0, y, w, 1);
   }
 
-  // Tall arched Victorian windows
+  // Ornate Victorian cornices with antique gold trim
+  for (let row = 0; row < 3; row++) {
+    const y = row * (h / 3);
+    ctx.fillStyle = '#131722';
+    ctx.fillRect(0, y, w, 18);
+    ctx.fillStyle = 'rgba(212, 174, 98, 0.48)';
+    ctx.fillRect(0, y + 15, w, 3);
+  }
+
   const cols = 4;
   const rows = 3;
   for (let r = 0; r < rows; r++) {
@@ -196,30 +284,27 @@ function createFacadeWindowsTexture(): THREE.CanvasTexture {
       const winW = 58;
       const winH = 104;
 
-      // Stone frame
-      ctx.fillStyle = '#2d3546';
+      // Sculpted limestone keystone surround
+      ctx.fillStyle = '#2d3648';
       ctx.beginPath();
-      ctx.roundRect(cx - winW * 0.5 - 6, top - 6, winW + 12, winH + 12, [30, 30, 2, 2]);
+      ctx.roundRect(cx - winW * 0.5 - 7, top - 7, winW + 14, winH + 14, [32, 32, 2, 2]);
       ctx.fill();
 
-      // Lit vs dark Victorian interior
-      const lit = seed > 0.36;
+      const lit = seed > 0.34;
       const grad = ctx.createLinearGradient(cx, top, cx, top + winH);
       if (lit) {
         if (seed > 0.84) {
-          // Liquid Silverium alchemical studio window
-          grad.addColorStop(0, '#9be3ff');
-          grad.addColorStop(0.6, '#487ca8');
-          grad.addColorStop(1, '#1d3249');
+          grad.addColorStop(0, '#b2eeff');
+          grad.addColorStop(0.5, '#4c8cb8');
+          grad.addColorStop(1, '#1a2f46');
         } else {
-          // Warm Victorian gaslamp amber window
-          grad.addColorStop(0, '#ffe3a3');
-          grad.addColorStop(0.55, '#d68a38');
-          grad.addColorStop(1, '#5d3214');
+          grad.addColorStop(0, '#fff0c4');
+          grad.addColorStop(0.45, '#e29640');
+          grad.addColorStop(1, '#582c10');
         }
       } else {
-        grad.addColorStop(0, '#131926');
-        grad.addColorStop(1, '#0b0e15');
+        grad.addColorStop(0, '#121826');
+        grad.addColorStop(1, '#090c13');
       }
 
       ctx.fillStyle = grad;
@@ -227,22 +312,33 @@ function createFacadeWindowsTexture(): THREE.CanvasTexture {
       ctx.roundRect(cx - winW * 0.5, top, winW, winH, [26, 26, 0, 0]);
       ctx.fill();
 
-      // Mullion crossbars
-      ctx.strokeStyle = '#151922';
+      // Interior draped velvet curtain silhouettes on lit rooms!
+      if (lit) {
+        ctx.fillStyle = 'rgba(22, 12, 16, 0.42)';
+        ctx.beginPath();
+        ctx.moveTo(cx - winW * 0.5, top);
+        ctx.quadraticCurveTo(cx - winW * 0.12, top + winH * 0.45, cx - winW * 0.5, top + winH);
+        ctx.closePath();
+        ctx.fill();
+
+        ctx.beginPath();
+        ctx.moveTo(cx + winW * 0.5, top);
+        ctx.quadraticCurveTo(cx + winW * 0.12, top + winH * 0.45, cx + winW * 0.5, top + winH);
+        ctx.closePath();
+        ctx.fill();
+      }
+
+      // Gothic arched mullions
+      ctx.strokeStyle = '#141822';
       ctx.lineWidth = 3.5;
       ctx.beginPath();
       ctx.moveTo(cx, top);
       ctx.lineTo(cx, top + winH);
-      ctx.moveTo(cx - winW * 0.5, top + winH * 0.42);
-      ctx.lineTo(cx + winW * 0.5, top + winH * 0.42);
+      ctx.moveTo(cx - winW * 0.5, top + winH * 0.4);
+      ctx.lineTo(cx + winW * 0.5, top + winH * 0.4);
       ctx.moveTo(cx - winW * 0.5, top + winH * 0.72);
       ctx.lineTo(cx + winW * 0.5, top + winH * 0.72);
       ctx.stroke();
-
-      // Ornate wrought-iron balcony railing silhouette at base
-      ctx.strokeStyle = 'rgba(201, 162, 89, 0.45)';
-      ctx.lineWidth = 2;
-      ctx.strokeRect(cx - winW * 0.56, top + winH - 18, winW * 1.12, 20);
     }
   }
 
@@ -259,19 +355,18 @@ function createStainedGlassTexture(): THREE.CanvasTexture {
   ctx.fillRect(0, 0, size, size);
 
   const bgGrad = ctx.createRadialGradient(cx, cy, 18, cx, cy, size * 0.48);
-  bgGrad.addColorStop(0, '#fff2c2');
-  bgGrad.addColorStop(0.28, '#9be3ff');
-  bgGrad.addColorStop(0.55, '#c99342');
-  bgGrad.addColorStop(0.8, '#7e2436');
+  bgGrad.addColorStop(0, '#fff5cc');
+  bgGrad.addColorStop(0.26, '#a0ebff');
+  bgGrad.addColorStop(0.54, '#d99e46');
+  bgGrad.addColorStop(0.8, '#8a2338');
   bgGrad.addColorStop(1, '#121826');
   ctx.fillStyle = bgGrad;
   ctx.beginPath();
   ctx.arc(cx, cy, size * 0.46, 0, Math.PI * 2);
   ctx.fill();
 
-  // Art Nouveau Rose-Window petals
   const petals = 12;
-  ctx.strokeStyle = '#141720';
+  ctx.strokeStyle = '#12151e';
   ctx.lineWidth = 7;
   for (let i = 0; i < petals; i++) {
     const a = (i / petals) * Math.PI * 2;
@@ -288,7 +383,6 @@ function createStainedGlassTexture(): THREE.CanvasTexture {
     ctx.stroke();
   }
 
-  // Concentric iron rings
   for (const r of [0.16, 0.32, 0.46]) {
     ctx.beginPath();
     ctx.arc(cx, cy, size * r, 0, Math.PI * 2);
@@ -310,16 +404,15 @@ function createClockDialTexture(): THREE.CanvasTexture {
   ctx.clearRect(0, 0, size, size);
 
   const faceGrad = ctx.createRadialGradient(cx, cy, 20, cx, cy, size * 0.46);
-  faceGrad.addColorStop(0, '#fff5d6');
-  faceGrad.addColorStop(0.7, '#e2b669');
-  faceGrad.addColorStop(1, '#7a5624');
+  faceGrad.addColorStop(0, '#fff7dc');
+  faceGrad.addColorStop(0.68, '#e6ba6c');
+  faceGrad.addColorStop(1, '#7c5624');
 
   ctx.fillStyle = faceGrad;
   ctx.beginPath();
   ctx.arc(cx, cy, size * 0.46, 0, Math.PI * 2);
   ctx.fill();
 
-  // Ornate outer bezel
   ctx.strokeStyle = '#1b1d24';
   ctx.lineWidth = 18;
   ctx.stroke();
@@ -343,7 +436,6 @@ function createClockDialTexture(): THREE.CanvasTexture {
     ctx.fillText(num, x, y);
   });
 
-  // Inner Art Nouveau clockwork motif
   ctx.strokeStyle = 'rgba(25, 21, 18, 0.4)';
   ctx.lineWidth = 4;
   ctx.beginPath();
@@ -356,120 +448,132 @@ function createClockDialTexture(): THREE.CanvasTexture {
   return tex;
 }
 
-function createSilverFiligreeTexture(): THREE.CanvasTexture {
-  const size = 256;
-  const [canvas, ctx] = makeCanvas(size, size);
+function createSilverFiligreeTextures(): { diffuse: THREE.CanvasTexture; normal: THREE.CanvasTexture } {
+  const size = 512;
+  const [cD, ctxD] = makeCanvas(size, size);
+  const [cH, ctxH] = makeCanvas(size, size);
 
-  const grad = ctx.createLinearGradient(0, 0, size, size);
-  grad.addColorStop(0, '#eef4fb');
-  grad.addColorStop(0.5, '#b6c5d8');
-  grad.addColorStop(1, '#dbe6f2');
-  ctx.fillStyle = grad;
-  ctx.fillRect(0, 0, size, size);
+  const grad = ctxD.createLinearGradient(0, 0, size, size);
+  grad.addColorStop(0, '#f4f8fe');
+  grad.addColorStop(0.5, '#bccad9');
+  grad.addColorStop(1, '#e1ebf6');
+  ctxD.fillStyle = grad;
+  ctxD.fillRect(0, 0, size, size);
 
-  // Delicate engraved Victorian filigree scrollwork
-  ctx.strokeStyle = 'rgba(28, 38, 56, 0.55)';
-  ctx.lineWidth = 2.2;
-  for (let y = 16; y < size; y += 32) {
-    ctx.beginPath();
-    for (let x = 0; x <= size; x += 8) {
-      const wave = Math.sin((x / size) * Math.PI * 6) * 9;
-      if (x === 0) ctx.moveTo(x, y + wave);
-      else ctx.lineTo(x, y + wave);
+  ctxH.fillStyle = '#d4d4d4';
+  ctxH.fillRect(0, 0, size, size);
+
+  // Fine Art Nouveau scrollwork carved deeply into metal heightmap for realistic engraved specular glints!
+  for (let y = 32; y < size; y += 64) {
+    ctxD.strokeStyle = 'rgba(26, 36, 52, 0.62)';
+    ctxD.lineWidth = 3.5;
+    ctxH.strokeStyle = '#383838';
+    ctxH.lineWidth = 5;
+
+    for (const ctx of [ctxD, ctxH]) {
+      ctx.beginPath();
+      for (let x = 0; x <= size; x += 8) {
+        const wave = Math.sin((x / size) * Math.PI * 6) * 18;
+        if (x === 0) ctx.moveTo(x, y + wave);
+        else ctx.lineTo(x, y + wave);
+      }
+      ctx.stroke();
     }
-    ctx.stroke();
+
+    // Ornate fleur-de-lis & spiral medallions
+    for (let i = 0; i < 6; i++) {
+      const mx = (i + 0.5) * (size / 6);
+      ctxD.strokeStyle = 'rgba(208, 168, 88, 0.52)';
+      ctxD.lineWidth = 2.4;
+      ctxD.beginPath();
+      ctxD.arc(mx, y, 16, 0, Math.PI * 2);
+      ctxD.stroke();
+
+      ctxH.strokeStyle = '#ffffff';
+      ctxH.lineWidth = 3;
+      ctxH.beginPath();
+      ctxH.arc(mx, y, 16, 0, Math.PI * 2);
+      ctxH.stroke();
+    }
   }
 
-  ctx.strokeStyle = 'rgba(205, 167, 89, 0.42)';
-  ctx.lineWidth = 1.5;
-  for (let i = 0; i < 8; i++) {
-    ctx.beginPath();
-    ctx.arc((i + 0.5) * 32, size * 0.5, 12, 0, Math.PI * 2);
-    ctx.stroke();
-  }
-
-  return configureRepeat(new THREE.CanvasTexture(canvas), 2, 1, true);
+  return {
+    diffuse: configureRepeat(new THREE.CanvasTexture(cD), 2, 1, true),
+    normal: configureRepeat(new THREE.CanvasTexture(heightCanvasToNormalCanvas(cH, 3.0)), 2, 1, false),
+  };
 }
 
-function createWalnutTexture(): THREE.CanvasTexture {
+function createWalnutTextures(): { diffuse: THREE.CanvasTexture; normal: THREE.CanvasTexture } {
   const size = 256;
-  const [canvas, ctx] = makeCanvas(size, size);
+  const [cD, ctxD] = makeCanvas(size, size);
+  const [cH, ctxH] = makeCanvas(size, size);
 
-  ctx.fillStyle = '#3d2417';
-  ctx.fillRect(0, 0, size, size);
+  ctxD.fillStyle = '#3d2417';
+  ctxD.fillRect(0, 0, size, size);
+  ctxH.fillStyle = '#cccccc';
+  ctxH.fillRect(0, 0, size, size);
 
   for (let y = 0; y < size; y += 3) {
     const shade = Math.floor(24 + Math.sin(y * 0.14) * 14 + seededNoise(y, 3.1) * 12);
-    ctx.fillStyle = `rgb(${shade + 32}, ${shade + 10}, ${shade})`;
-    ctx.fillRect(0, y, size, 3);
+    ctxD.fillStyle = `rgb(${shade + 32}, ${shade + 10}, ${shade})`;
+    ctxD.fillRect(0, y, size, 3);
   }
 
-  // Diamond checkering grip pattern
-  ctx.strokeStyle = 'rgba(15, 8, 5, 0.45)';
-  ctx.lineWidth = 1.5;
+  // Deep diamond checkering grip pattern carved into normal map
+  ctxD.strokeStyle = 'rgba(15, 8, 5, 0.52)';
+  ctxD.lineWidth = 1.6;
+  ctxH.strokeStyle = '#252525';
+  ctxH.lineWidth = 2.4;
   for (let i = -size; i < size * 2; i += 14) {
-    ctx.beginPath();
-    ctx.moveTo(i, 0);
-    ctx.lineTo(i + size, size);
-    ctx.moveTo(i + size, 0);
-    ctx.lineTo(i, size);
-    ctx.stroke();
+    for (const ctx of [ctxD, ctxH]) {
+      ctx.beginPath();
+      ctx.moveTo(i, 0);
+      ctx.lineTo(i + size, size);
+      ctx.moveTo(i + size, 0);
+      ctx.lineTo(i, size);
+      ctx.stroke();
+    }
   }
 
-  return configureRepeat(new THREE.CanvasTexture(canvas), 1, 1, true);
+  return {
+    diffuse: configureRepeat(new THREE.CanvasTexture(cD), 1, 1, true),
+    normal: configureRepeat(new THREE.CanvasTexture(heightCanvasToNormalCanvas(cH, 2.8)), 1, 1, false),
+  };
 }
 
-/**
- * Generates crisp stylized anime-PBR face textures inspired by Silver Palace
- * (expressive eyes, Victorian masquerade half-masks, porcelain clockwork filigree)
- * mapped cleanly onto the front hemisphere of stylized character heads.
- */
 function createAnimeFaceTexture(variant: 'marksman' | 'duelist' | 'sentinel' | 'huntsman' | 'boss'): THREE.CanvasTexture {
   const w = 512;
   const h = 512;
   const [canvas, ctx] = makeCanvas(w, h);
 
-  // Skin / porcelain base
-  if (variant === 'sentinel') {
-    ctx.fillStyle = '#dde4ee'; // gilded porcelain mask
-  } else if (variant === 'boss') {
-    ctx.fillStyle = '#f3e5df'; // alabaster anime porcelain skin
-  } else {
-    ctx.fillStyle = '#ecd7cc'; // stylized anime skin tone
-  }
+  if (variant === 'sentinel') ctx.fillStyle = '#dde4ee';
+  else if (variant === 'boss') ctx.fillStyle = '#f3e5df';
+  else ctx.fillStyle = '#ecd7cc';
   ctx.fillRect(0, 0, w, h);
 
-  // Subtle soft anime blush & jaw contour
   const cx = w * 0.5;
   const eyeY = h * 0.48;
 
   if (variant !== 'sentinel' && variant !== 'huntsman') {
-    const blushL = ctx.createRadialGradient(cx - 72, eyeY + 34, 4, cx - 72, eyeY + 34, 44);
-    blushL.addColorStop(0, 'rgba(218, 128, 134, 0.3)');
-    blushL.addColorStop(1, 'rgba(218, 128, 134, 0)');
-    ctx.fillStyle = blushL;
-    ctx.fillRect(0, 0, w, h);
-
-    const blushR = ctx.createRadialGradient(cx + 72, eyeY + 34, 4, cx + 72, eyeY + 34, 44);
-    blushR.addColorStop(0, 'rgba(218, 128, 134, 0.3)');
-    blushR.addColorStop(1, 'rgba(218, 128, 134, 0)');
-    ctx.fillStyle = blushR;
-    ctx.fillRect(0, 0, w, h);
+    for (const bx of [cx - 72, cx + 72]) {
+      const blush = ctx.createRadialGradient(bx, eyeY + 34, 4, bx, eyeY + 34, 44);
+      blush.addColorStop(0, 'rgba(218, 128, 134, 0.3)');
+      blush.addColorStop(1, 'rgba(218, 128, 134, 0)');
+      ctx.fillStyle = blush;
+      ctx.fillRect(0, 0, w, h);
+    }
   }
 
-  // Draw crisp Silver Palace anime eyes
   const drawAnimeEye = (ex: number, ey: number, irisTop: string, irisBot: string, flip: number) => {
     ctx.save();
     ctx.translate(ex, ey);
     ctx.scale(flip, 1);
 
-    // Sclera
     ctx.fillStyle = '#f9fbff';
     ctx.beginPath();
     ctx.ellipse(0, 0, 34, 22, 0, 0, Math.PI * 2);
     ctx.fill();
 
-    // Iris gradient
     const ig = ctx.createLinearGradient(0, -18, 0, 18);
     ig.addColorStop(0, irisTop);
     ig.addColorStop(1, irisBot);
@@ -478,20 +582,17 @@ function createAnimeFaceTexture(variant: 'marksman' | 'duelist' | 'sentinel' | '
     ctx.ellipse(0, 2, 18, 20, 0, 0, Math.PI * 2);
     ctx.fill();
 
-    // Pupil
     ctx.fillStyle = '#120d16';
     ctx.beginPath();
     ctx.ellipse(0, 3, 7.5, 9, 0, 0, Math.PI * 2);
     ctx.fill();
 
-    // Crisp anime catchlights
     ctx.fillStyle = '#ffffff';
     ctx.beginPath();
     ctx.arc(-6, -7, 5.5, 0, Math.PI * 2);
     ctx.arc(7, 7, 2.8, 0, Math.PI * 2);
     ctx.fill();
 
-    // Upper dramatic lash line
     ctx.strokeStyle = '#16141d';
     ctx.lineWidth = 6.5;
     ctx.lineCap = 'round';
@@ -500,14 +601,12 @@ function createAnimeFaceTexture(variant: 'marksman' | 'duelist' | 'sentinel' | '
     ctx.quadraticCurveTo(0, -28, 38, -10);
     ctx.stroke();
 
-    // Lower subtle lash
     ctx.lineWidth = 2.4;
     ctx.beginPath();
     ctx.moveTo(-22, 19);
     ctx.quadraticCurveTo(0, 24, 24, 17);
     ctx.stroke();
 
-    // Expressive eyebrow
     ctx.strokeStyle = variant === 'boss' ? '#7b7f8c' : '#2a2632';
     ctx.lineWidth = 4;
     ctx.beginPath();
@@ -519,10 +618,6 @@ function createAnimeFaceTexture(variant: 'marksman' | 'duelist' | 'sentinel' | '
   };
 
   if (variant === 'marksman') {
-    drawAnimeEye(cx - 58, eyeY, '#f0b84a', '#9c4e18', 1);
-    drawAnimeEye(cx + 58, eyeY, '#f0b84a', '#9c4e18', -1);
-
-    // Ornate silver-and-gold Victorian Venetian eye mask
     ctx.fillStyle = '#242b3b';
     ctx.beginPath();
     ctx.moveTo(cx - 120, eyeY - 22);
@@ -534,15 +629,11 @@ function createAnimeFaceTexture(variant: 'marksman' | 'duelist' | 'sentinel' | '
     ctx.strokeStyle = '#d4af63';
     ctx.lineWidth = 4;
     ctx.stroke();
-
-    // Re-draw glowing amber eyes through mask apertures
     drawAnimeEye(cx - 58, eyeY, '#ffd166', '#d97706', 1);
     drawAnimeEye(cx + 58, eyeY, '#ffd166', '#d97706', -1);
   } else if (variant === 'duelist') {
     drawAnimeEye(cx - 56, eyeY, '#ff6b8b', '#9e1c36', 1);
     drawAnimeEye(cx + 56, eyeY, '#ff6b8b', '#9e1c36', -1);
-
-    // Sleek crimson-gold cheek crest
     ctx.strokeStyle = '#c9a259';
     ctx.lineWidth = 3;
     ctx.beginPath();
@@ -550,7 +641,6 @@ function createAnimeFaceTexture(variant: 'marksman' | 'duelist' | 'sentinel' | '
     ctx.quadraticCurveTo(cx - 72, eyeY + 46, cx - 50, eyeY + 34);
     ctx.stroke();
   } else if (variant === 'sentinel') {
-    // Clockwork Porcelain Automaton face with glowing cyan Silverium optical lenses
     ctx.strokeStyle = '#c9a259';
     ctx.lineWidth = 5;
     ctx.beginPath();
@@ -563,18 +653,15 @@ function createAnimeFaceTexture(variant: 'marksman' | 'duelist' | 'sentinel' | '
       ctx.beginPath();
       ctx.ellipse(ex, eyeY, 32, 18, 0, 0, Math.PI * 2);
       ctx.fill();
-
       ctx.fillStyle = '#9be3ff';
       ctx.beginPath();
       ctx.arc(ex, eyeY, 13, 0, Math.PI * 2);
       ctx.fill();
-
       ctx.strokeStyle = '#d4af63';
       ctx.lineWidth = 4;
       ctx.stroke();
     }
   } else if (variant === 'huntsman') {
-    // Clockwork Huntsman: Ornate silver-gold half-beaked Venetian mask + glowing cyan clockwork monocle lens
     const maskG = ctx.createLinearGradient(cx - 115, eyeY - 40, cx + 115, eyeY + 75);
     maskG.addColorStop(0, '#cfd8e4');
     maskG.addColorStop(0.5, '#8f8468');
@@ -592,10 +679,8 @@ function createAnimeFaceTexture(variant: 'marksman' | 'duelist' | 'sentinel' | '
     ctx.lineWidth = 5;
     ctx.stroke();
 
-    // Sharp exposed silver-ice eye on right side
     drawAnimeEye(cx + 56, eyeY, '#8be2ff', '#255c82', -1);
 
-    // Glowing cyan clockwork sniper monocle over left eye
     ctx.fillStyle = '#0d1c28';
     ctx.beginPath();
     ctx.arc(cx - 56, eyeY, 34, 0, Math.PI * 2);
@@ -613,10 +698,7 @@ function createAnimeFaceTexture(variant: 'marksman' | 'duelist' | 'sentinel' | '
     ctx.arc(cx - 56, eyeY, 25, 0, Math.PI * 2);
     ctx.fill();
   } else {
-    // BOSS: Lady Cinder — glowing amber-crimson anime eyes + filigree silver half-mask over right eye
     drawAnimeEye(cx - 58, eyeY, '#ff9f43', '#c0182b', 1);
-    drawAnimeEye(cx + 58, eyeY, '#ff9f43', '#c0182b', -1);
-
     const maskGrad = ctx.createLinearGradient(cx, eyeY - 60, cx + 120, eyeY + 60);
     maskGrad.addColorStop(0, '#eef4fb');
     maskGrad.addColorStop(0.5, '#8a96aa');
@@ -631,11 +713,9 @@ function createAnimeFaceTexture(variant: 'marksman' | 'duelist' | 'sentinel' | '
     ctx.strokeStyle = '#252b38';
     ctx.lineWidth = 3;
     ctx.stroke();
-
     drawAnimeEye(cx + 58, eyeY, '#ffbe55', '#d92638', -1);
   }
 
-  // Subtle nose & delicate anime mouth
   if (variant !== 'sentinel') {
     if (variant !== 'huntsman') {
       ctx.strokeStyle = 'rgba(130, 88, 78, 0.55)';
@@ -645,7 +725,6 @@ function createAnimeFaceTexture(variant: 'marksman' | 'duelist' | 'sentinel' | '
       ctx.lineTo(cx - 4, eyeY + 54);
       ctx.stroke();
     }
-
     ctx.strokeStyle = variant === 'boss' ? '#9e2a3b' : '#9c5f5c';
     ctx.lineWidth = 3.5;
     ctx.beginPath();
@@ -663,18 +742,23 @@ function createAnimeFaceTexture(variant: 'marksman' | 'duelist' | 'sentinel' | '
 export function createProceduralTextures(): ProceduralTextureSet {
   const cobble = createCobblestoneTextures();
   const masonry = createMasonryTextures();
+  const filigree = createSilverFiligreeTextures();
+  const walnut = createWalnutTextures();
 
   return {
     cobblestoneDiffuse: cobble.diffuse,
     cobblestoneRoughness: cobble.roughness,
-    cobblestoneBump: cobble.bump,
+    cobblestoneNormal: cobble.normal,
+    puddleMask: cobble.puddleMask,
     masonryDiffuse: masonry.diffuse,
-    masonryBump: masonry.bump,
+    masonryNormal: masonry.normal,
     facadeWindows: createFacadeWindowsTexture(),
     stainedGlass: createStainedGlassTexture(),
     clockDial: createClockDialTexture(),
-    silverFiligree: createSilverFiligreeTexture(),
-    walnutWood: createWalnutTexture(),
+    silverFiligree: filigree.diffuse,
+    silverFiligreeNormal: filigree.normal,
+    walnutWood: walnut.diffuse,
+    walnutNormal: walnut.normal,
     animeFaces: {
       marksman: createAnimeFaceTexture('marksman'),
       duelist: createAnimeFaceTexture('duelist'),

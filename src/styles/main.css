@@ -578,6 +578,23 @@
     accent-color: var(--color-gold);
   }
 
+  .setting-select {
+    inline-size: 100%;
+    padding: 0.5rem 0.72rem;
+    font-family: var(--font-sans);
+    font-size: 0.86rem;
+    color: var(--color-silver);
+    background: rgba(10, 15, 26, 0.94);
+    border: 1px solid rgba(207, 167, 93, 0.45);
+    outline: none;
+    cursor: pointer;
+  }
+
+  .setting-select:focus-visible {
+    border-color: var(--color-gold-bright);
+    box-shadow: 0 0 0 2px rgba(242, 212, 145, 0.25);
+  }
+
   .result-rank-banner {
     display: flex;
     align-items: center;

@@ -112,6 +112,8 @@ export class HudController {
   private lastSnapshot: HudSnapshot | null = null;
   private lastBuffSignature = '';
   private currentMode: GameMode = 'campaign';
+  private currentPhase: GamePhase = 'title';
+  private reopenPauseAfterSubmodal = false;
 
   constructor(private readonly callbacks: HudCallbacks) {
     this.installClosedByFallback();
@@ -140,6 +142,15 @@ export class HudController {
         dialog.returnValue = '';
       });
     }
+
+    for (const subDialog of [this.dossierDialog, this.settingsDialog]) {
+      subDialog.addEventListener('close', () => {
+        if (this.reopenPauseAfterSubmodal && this.currentPhase === 'paused') {
+          this.reopenPauseAfterSubmodal = false;
+          if (!this.pauseDialog.open) this.pauseDialog.showModal();
+        }
+      });
+    }
   }
 
   private bindButtonsAndSettings(): void {
@@ -151,26 +162,44 @@ export class HudController {
       this.currentMode = 'endless';
       this.callbacks.onStartGame('endless');
     });
-    document.getElementById('btn-dossier')?.addEventListener('click', () => this.dossierDialog.showModal());
-    document.getElementById('btn-settings')?.addEventListener('click', () => this.settingsDialog.showModal());
+    document.getElementById('btn-dossier')?.addEventListener('click', () => {
+      this.reopenPauseAfterSubmodal = false;
+      this.dossierDialog.showModal();
+    });
+    document.getElementById('btn-settings')?.addEventListener('click', () => {
+      this.reopenPauseAfterSubmodal = false;
+      this.settingsDialog.showModal();
+    });
 
     document.getElementById('btn-resume')?.addEventListener('click', () => {
+      this.reopenPauseAfterSubmodal = false;
       this.pauseDialog.close();
       this.callbacks.onResumeGame();
     });
-    document.getElementById('btn-pause-dossier')?.addEventListener('click', () => this.dossierDialog.showModal());
-    document.getElementById('btn-pause-settings')?.addEventListener('click', () => this.settingsDialog.showModal());
+    document.getElementById('btn-pause-dossier')?.addEventListener('click', () => {
+      this.reopenPauseAfterSubmodal = true;
+      if (this.pauseDialog.open) this.pauseDialog.close();
+      this.dossierDialog.showModal();
+    });
+    document.getElementById('btn-pause-settings')?.addEventListener('click', () => {
+      this.reopenPauseAfterSubmodal = true;
+      if (this.pauseDialog.open) this.pauseDialog.close();
+      this.settingsDialog.showModal();
+    });
     document.getElementById('btn-restart')?.addEventListener('click', () => {
+      this.reopenPauseAfterSubmodal = false;
       this.pauseDialog.close();
       this.callbacks.onStartGame(this.currentMode);
     });
     document.getElementById('btn-to-title')?.addEventListener('click', () => {
+      this.reopenPauseAfterSubmodal = false;
       this.pauseDialog.close();
       this.callbacks.onReturnToTitle();
     });
 
     this.pauseDialog.addEventListener('cancel', (e) => {
       e.preventDefault();
+      this.reopenPauseAfterSubmodal = false;
       this.pauseDialog.close();
       this.callbacks.onResumeGame();
     });
@@ -208,20 +237,43 @@ export class HudController {
       this.callbacks.onSettingsChange({ fov: v });
     });
 
+    const qualitySelect = document.getElementById('set-quality') as HTMLSelectElement;
+    const reflInput = document.getElementById('set-reflections') as HTMLInputElement;
     const bloomInput = document.getElementById('set-bloom') as HTMLInputElement;
+
+    qualitySelect.addEventListener('change', () => {
+      const q = qualitySelect.value as GameSettings['graphicsQuality'];
+      const enableFx = q !== 'performance';
+      reflInput.checked = enableFx;
+      bloomInput.checked = enableFx;
+      this.callbacks.onSettingsChange({
+        graphicsQuality: q,
+        reflectionsEnabled: enableFx,
+        bloomEnabled: enableFx,
+      });
+    });
+
+    reflInput.addEventListener('change', () => {
+      this.callbacks.onSettingsChange({ reflectionsEnabled: reflInput.checked });
+    });
+
     bloomInput.addEventListener('change', () => {
       this.callbacks.onSettingsChange({ bloomEnabled: bloomInput.checked });
     });
   }
 
   public onPhaseChange(phase: GamePhase): void {
+    this.currentPhase = phase;
     this.titleScreen.hidden = phase !== 'title';
     this.hudLayer.hidden = phase === 'title';
 
     if (phase === 'paused') {
-      if (!this.pauseDialog.open) this.pauseDialog.showModal();
-    } else if (this.pauseDialog.open) {
-      this.pauseDialog.close();
+      if (!this.pauseDialog.open && !this.settingsDialog.open && !this.dossierDialog.open) {
+        this.pauseDialog.showModal();
+      }
+    } else {
+      this.reopenPauseAfterSubmodal = false;
+      if (this.pauseDialog.open) this.pauseDialog.close();
     }
 
     if (phase === 'victory' || phase === 'defeat') {
