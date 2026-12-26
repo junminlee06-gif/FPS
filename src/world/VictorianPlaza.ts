@@ -818,6 +818,44 @@ export class VictorianPlaza {
     addTownhouse(-18, 34, 16, 15, 10, Math.PI);
     addTownhouse(0, 34, 18, 17, 10, Math.PI);
     addTownhouse(18, 34, 16, 15, 10, Math.PI);
+
+    // Corner Flanking Townhouses & Wrought-Iron Alley Gates (seals NW/NE/SW/SE horizon voids!)
+    addTownhouse(-28, -32, 13, 18, 10, Math.PI / 5);
+    addTownhouse(28, -32, 13, 19, 10, -Math.PI / 5);
+    addTownhouse(-31, 31, 13, 16, 10, (Math.PI * 3) / 4);
+    addTownhouse(31, 31, 13, 16, 10, -(Math.PI * 3) / 4);
+
+    // Distant Encircling Victorian Metropolis Skyline Ring (silhouetted Gothic spires, mansard roofs & domes!)
+    const skylineMat = new THREE.MeshStandardMaterial({
+      color: 0x0c1220,
+      roughness: 0.78,
+      metalness: 0.16,
+      envMapIntensity: 0.35,
+    });
+    const skylineCount = 24;
+    for (let i = 0; i < skylineCount; i++) {
+      const ang = (i / skylineCount) * Math.PI * 2;
+      const dist = 58 + (i % 3) * 9;
+      const sx = Math.sin(ang) * dist;
+      const sz = Math.cos(ang) * dist;
+      const bw = 12 + (i % 4) * 4;
+      const bh = 22 + ((i * 7) % 18);
+
+      const tower = new THREE.Mesh(new THREE.BoxGeometry(bw, bh, bw * 0.8), skylineMat);
+      tower.position.set(sx, bh / 2 - 1, sz);
+      tower.rotation.y = ang;
+      this.group.add(tower);
+
+      if (i % 2 === 0) {
+        const spire = new THREE.Mesh(new THREE.ConeGeometry(bw * 0.42, 14 + (i % 3) * 5, 6), skylineMat);
+        spire.position.set(sx, bh + 5, sz);
+        this.group.add(spire);
+      } else {
+        const dome = new THREE.Mesh(new THREE.SphereGeometry(bw * 0.38, 10, 8, 0, Math.PI * 2, 0, Math.PI * 0.55), skylineMat);
+        dome.position.set(sx, bh - 1, sz);
+        this.group.add(dome);
+      }
+    }
   }
 
   private buildArtNouveauColonnadesAndCover(): void {

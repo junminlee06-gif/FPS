@@ -149,7 +149,7 @@ export class GameEngine {
   private nextDamageId = 1;
   private nextFeedId = 1;
 
-  // Juice timers
+  // Juice & first-person camera locomotion springs
   private hitstopTimer = 0;
   private shakeIntensity = 0;
   private damageFlash = 0;
@@ -157,6 +157,12 @@ export class GameEngine {
   private executeFlash = 0;
   private bulletTimeLerp = 0;
   private monocleLerp = 0;
+  private cameraRoll = 0;
+  private cameraLandOffset = 0;
+  private cameraLandVel = 0;
+  private camBobPhase = 0;
+  private recoilCamPitch = 0;
+  private recoilCamRoll = 0;
   private hitmarkerKind: 'none' | 'normal' | 'crit' | 'kill' = 'none';
   private hitmarkerTimer = 0;
   private announcement = '';
@@ -673,10 +679,13 @@ export class GameEngine {
       res.overcharged ? 10 : 7.5,
       0.065,
     );
-    this.vfx.spawnSmokePuff(res.muzzleWorldPos, res.fanning ? 2 : 3);
+    this.vfx.spawnSmokePuff(res.muzzleWorldPos, res.fanning ? 2 : 3, 0.24);
+    this.vfx.spawnSparks(res.muzzleWorldPos, res.overcharged ? 5 : 3, res.overcharged ? 0x9ceeff : 0xffd27d, 5.2);
 
-    const kick = res.fanning ? 0.02 : this.weaponRig.adsAmount > 0.6 ? 0.01 : 0.015;
-    this.pitch = Math.min(Math.PI / 2 - 0.08, this.pitch + kick);
+    const kick = res.fanning ? 0.022 : this.weaponRig.adsAmount > 0.6 ? 0.011 : 0.016;
+    this.pitch = Math.min(Math.PI / 2 - 0.08, this.pitch + kick * 0.52);
+    this.recoilCamPitch = Math.min(0.085, this.recoilCamPitch + kick * 1.45);
+    this.recoilCamRoll += (res.hand === 'right' ? -1 : 1) * (res.fanning ? 0.022 : 0.014);
     this.yaw += (Math.random() - 0.5) * (res.fanning ? 0.014 : 0.004);
     this.shakeIntensity = Math.max(this.shakeIntensity, res.fanning ? 0.016 : 0.011);
 
@@ -723,7 +732,13 @@ export class GameEngine {
           monocleBonus;
         const staggerDmg = (isCrit ? 34 : 15) * res.staggerMultiplier;
 
-        const outcome = this.enemyManager.applyDamage(enemy, finalDmg, staggerDmg, this.getEnemyCallbacks());
+        const outcome = this.enemyManager.applyDamage(
+          enemy,
+          finalDmg,
+          staggerDmg,
+          this.getEnemyCallbacks(),
+          hitbox ?? 'body',
+        );
         this.focus = Math.min(this.maxFocus, this.focus + (isCrit ? 9 : 4) * this.focusRegenMultiplier);
 
         if (isCrit) {
@@ -1087,6 +1102,9 @@ export class GameEngine {
         this.vfx.spawnSparks(pos, 18, 0x9ceeff, 6.5, true);
         this.vfx.spawnShockwaveRing(pos, 0xff7090, 3.2, 0.35);
       },
+      onEnemyMuzzleVfx: (pos: THREE.Vector3, color: number) => {
+        this.vfx.spawnMuzzleBurst(pos, color);
+      },
     };
   }
 
@@ -1300,10 +1318,17 @@ export class GameEngine {
     const right = new THREE.Vector3(Math.cos(this.yaw), 0, -Math.sin(this.yaw));
     const wish = new THREE.Vector3();
 
+    let strafeInput = 0;
     if (this.keys.has('KeyW')) wish.add(forward);
     if (this.keys.has('KeyS')) wish.sub(forward);
-    if (this.keys.has('KeyD')) wish.add(right);
-    if (this.keys.has('KeyA')) wish.sub(right);
+    if (this.keys.has('KeyD')) {
+      wish.add(right);
+      strafeInput += 1;
+    }
+    if (this.keys.has('KeyA')) {
+      wish.sub(right);
+      strafeInput -= 1;
+    }
     if (wish.lengthSq() > 0) wish.normalize();
 
     if (this.dashActiveTimer > 0) {
@@ -1324,10 +1349,13 @@ export class GameEngine {
       this.playerVel.z = THREE.MathUtils.lerp(this.playerVel.z, wish.z * moveSpeed, Math.min(1, dt * accel));
     }
 
+    const wasGrounded = this.isGrounded;
     if (this.keys.has('Space') && this.isGrounded) {
       this.playerVel.y = 7.4;
       this.isGrounded = false;
+      this.weaponRig.triggerLandImpulse(-0.025);
     }
+    const prevVelY = this.playerVel.y;
     this.playerVel.y -= 21 * dt;
 
     this.playerPos.addScaledVector(this.playerVel, dt);
@@ -1335,7 +1363,22 @@ export class GameEngine {
       this.playerPos.y = 1.72;
       this.playerVel.y = 0;
       this.isGrounded = true;
+      if (!wasGrounded && prevVelY < -3.0) {
+        const impact = Math.min(1, Math.abs(prevVelY) / 11);
+        this.cameraLandVel -= impact * 2.2;
+        this.weaponRig.triggerLandImpulse(0.048 * impact);
+      }
     }
+
+    // Feed strafe bank & air inertia into weapon rig and camera roll!
+    const dashBank = this.dashActiveTimer > 0 ? this.dashDir.dot(right) * 2.4 : 0;
+    const targetRoll = -(strafeInput + dashBank) * 0.036 * (1 - this.weaponRig.adsAmount * 0.65);
+    this.cameraRoll = THREE.MathUtils.lerp(this.cameraRoll, targetRoll, Math.min(1, dt * 11));
+    this.weaponRig.setMovementMotion(strafeInput + dashBank * 0.5, this.playerVel.y);
+
+    // Critically-damped landing suspension spring on camera height
+    this.cameraLandVel += (-120 * this.cameraLandOffset - 16 * this.cameraLandVel) * dt;
+    this.cameraLandOffset = THREE.MathUtils.clamp(this.cameraLandOffset + this.cameraLandVel * dt, -0.16, 0.08);
 
     const lookSpeed = 1.95 * dt;
     if (this.keys.has('ArrowLeft')) this.yaw += lookSpeed;
@@ -1383,6 +1426,8 @@ export class GameEngine {
     this.announcementTimer = Math.max(0, this.announcementTimer - rawDt);
     this.bossCutInTimer = Math.max(0, this.bossCutInTimer - rawDt);
     this.shakeIntensity = Math.max(0, this.shakeIntensity - rawDt * 0.14);
+    this.recoilCamPitch = THREE.MathUtils.lerp(this.recoilCamPitch, 0, Math.min(1, rawDt * 13));
+    this.recoilCamRoll = THREE.MathUtils.lerp(this.recoilCamRoll, 0, Math.min(1, rawDt * 14));
 
     if (this.phase === 'playing') {
       this.telemetry.elapsedSeconds += rawDt;
@@ -1418,6 +1463,13 @@ export class GameEngine {
         const playerDt = rawDt * playerTimeScale;
 
         const moveRatio = this.updatePlayerMovement(playerDt);
+        if (this.isGrounded && moveRatio > 0.08) {
+          this.camBobPhase += playerDt * (9.2 + moveRatio * 4.8);
+        }
+        const camBobY =
+          this.isGrounded && moveRatio > 0.08
+            ? Math.sin(this.camBobPhase) * 0.036 * moveRatio * (1 - this.weaponRig.adsAmount * 0.75)
+            : 0;
 
         const targetFov =
           this.settings.fov -
@@ -1429,10 +1481,15 @@ export class GameEngine {
 
         const shakeX = (Math.random() - 0.5) * this.shakeIntensity;
         const shakeY = (Math.random() - 0.5) * this.shakeIntensity;
-        this.camera.position.set(this.playerPos.x + shakeX, this.playerPos.y + shakeY, this.playerPos.z);
+        this.camera.position.set(
+          this.playerPos.x + shakeX,
+          this.playerPos.y + shakeY + camBobY + this.cameraLandOffset,
+          this.playerPos.z,
+        );
         this.camera.rotation.order = 'YXZ';
         this.camera.rotation.y = this.yaw;
-        this.camera.rotation.x = this.pitch;
+        this.camera.rotation.x = THREE.MathUtils.clamp(this.pitch + this.recoilCamPitch, -Math.PI / 2 + 0.08, Math.PI / 2 - 0.08);
+        this.camera.rotation.z = this.cameraRoll + this.recoilCamRoll;
 
         this.weaponRig.update(
           playerDt,
@@ -1637,8 +1694,8 @@ export class GameEngine {
 
   private onMouseDown = (e: MouseEvent): void => {
     if (this.phase !== 'playing') return;
-    const targetEl = e.target as HTMLElement | null;
-    if (targetEl && targetEl.closest('dialog, button, input, select')) return;
+    const targetEl = e.target;
+    if (targetEl instanceof Element && targetEl.closest('dialog, button, input, select')) return;
 
     if (!this.pointerLocked) {
       this.requestPointerLock();

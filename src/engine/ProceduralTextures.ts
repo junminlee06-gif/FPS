@@ -106,85 +106,115 @@ function createCobblestoneTextures(): {
   const [cHeight, ctxH] = makeCanvas(size, size);
   const [cPuddle, ctxP] = makeCanvas(size, size);
 
-  // Dark rain-soaked mortar grooves
-  ctxD.fillStyle = '#0d111a';
+  // Deep wet dark-slate mortar bed
+  ctxD.fillStyle = '#0a0d14';
   ctxD.fillRect(0, 0, size, size);
-  ctxR.fillStyle = '#101010';
+  ctxR.fillStyle = '#242424';
   ctxR.fillRect(0, 0, size, size);
-  ctxH.fillStyle = '#121212';
+  ctxH.fillStyle = '#242424';
   ctxH.fillRect(0, 0, size, size);
   ctxP.fillStyle = '#000000';
   ctxP.fillRect(0, 0, size, size);
 
-  const rows = 16;
+  // Irregular weathered Victorian granite flagstones (non-uniform widths, flat chiseled tops, subtle micro-grain!)
+  const rows = 12;
   const rowH = size / rows;
 
   for (let row = 0; row < rows; row++) {
-    const cols = 10;
-    const colW = size / cols;
-    const offset = (row % 2) * (colW * 0.5);
-
-    for (let col = -1; col <= cols; col++) {
-      const seed = seededNoise(col + row * 19.3, row * 7.1);
-      const x = col * colW + offset;
+    let curX = -((row * 53) % 72);
+    let idx = 0;
+    while (curX < size + 48) {
+      const seed = seededNoise(idx * 13.7 + row * 29.1, row * 11.3 + idx * 3.7);
+      const seed2 = seededNoise(idx * 7.3 + 41, row * 17.9 + 19);
+      const stoneW = 36 + Math.floor(seed * 34); // varied slab widths!
+      const x = curX;
       const y = row * rowH;
-      const pad = 2.4;
-      const bw = colW - pad * 2;
+      const pad = 2.0 + seed2 * 1.1;
+      const bw = stoneW - pad * 2;
       const bh = rowH - pad * 2;
 
       const puddleVal =
         Math.sin((x / size) * Math.PI * 2) * Math.cos((y / size) * Math.PI * 2) +
-        0.55 * Math.sin(((x + y) / size) * Math.PI * 4);
-      const wetness = Math.max(0, Math.min(1, (puddleVal + 0.15) * 0.85));
+        0.5 * Math.sin(((x + y) / size) * Math.PI * 4);
+      const wetness = Math.max(0, Math.min(1, (puddleVal + 0.12) * 0.82));
 
-      // Wet cobblestones darken significantly (physically accurate wet albedo darkening!)
-      const darkFactor = 1.0 - wetness * 0.42;
-      const lum = Math.floor((42 + seed * 30) * darkFactor);
-      const blueTint = Math.floor(lum * 1.24);
-      const warmTint = seed > 0.76 ? Math.floor(11 * darkFactor) : 0;
+      // Deep weathered basalt/granite coloration with subtle mossy & warm stone tint variance
+      const darkFactor = 1.0 - wetness * 0.36;
+      const baseLum = Math.floor((30 + seed * 24) * darkFactor);
+      const rCol = baseLum + (seed2 > 0.7 ? 5 : 0);
+      const gCol = baseLum + 3 + (seed2 < 0.25 ? 4 : 0);
+      const bCol = Math.floor(baseLum * 1.2 + 5);
 
-      const stoneGrad = ctxD.createLinearGradient(x + pad, y + pad, x + pad + bw, y + pad + bh);
-      stoneGrad.addColorStop(0, `rgb(${lum + warmTint + 8}, ${lum + 10}, ${blueTint + 10})`);
-      stoneGrad.addColorStop(1, `rgb(${Math.max(8, lum - 6)}, ${Math.max(10, lum - 4)}, ${Math.max(14, blueTint - 6)})`);
-      ctxD.fillStyle = stoneGrad;
+      const drawSlab = (ox: number) => {
+        const sx = x + ox + pad;
+        const sy = y + pad;
+        const grad = ctxD.createLinearGradient(sx, sy, sx + bw, sy + bh);
+        grad.addColorStop(0, `rgb(${rCol + 5}, ${gCol + 5}, ${bCol + 6})`);
+        grad.addColorStop(0.55, `rgb(${rCol}, ${gCol}, ${bCol})`);
+        grad.addColorStop(1, `rgb(${Math.max(8, rCol - 6)}, ${Math.max(10, gCol - 5)}, ${Math.max(12, bCol - 5)})`);
+        ctxD.fillStyle = grad;
+        ctxD.beginPath();
+        ctxD.roundRect(sx, sy, bw, bh, 3);
+        ctxD.fill();
 
-      ctxD.beginPath();
-      ctxD.roundRect(x + pad, y + pad, bw, bh, 5);
-      ctxD.fill();
+        // Subtle stone weather streaks & hairline cracks
+        if (seed > 0.66) {
+          ctxD.strokeStyle = 'rgba(6, 9, 14, 0.45)';
+          ctxD.lineWidth = 1;
+          ctxD.beginPath();
+          ctxD.moveTo(sx + bw * 0.25, sy + 2);
+          ctxD.lineTo(sx + bw * (0.45 + seed2 * 0.3), sy + bh - 2);
+          ctxD.stroke();
+        }
 
-      // Domed height profile for Sobel normal map (flattened where standing water fills crevices!)
-      const hPeak = Math.floor((185 + seed * 60) * (1 - wetness * 0.55) + wetness * 110);
-      const hGrad = ctxH.createRadialGradient(
-        x + colW * 0.5,
-        y + rowH * 0.5,
-        2,
-        x + colW * 0.5,
-        y + rowH * 0.5,
-        bw * 0.65,
-      );
-      hGrad.addColorStop(0, `rgb(${hPeak},${hPeak},${hPeak})`);
-      hGrad.addColorStop(1, `rgb(${Math.floor(hPeak * 0.42)},${Math.floor(hPeak * 0.42)},${Math.floor(hPeak * 0.42)})`);
-      ctxH.fillStyle = hGrad;
-      ctxH.beginPath();
-      ctxH.roundRect(x + pad + 1, y + pad + 1, bw - 2, bh - 2, 5);
-      ctxH.fill();
+        // Flat chiseled slab top in heightmap (crisp mortar edges WITHOUT bubble-tile dome glare!)
+        const slabH = Math.floor(175 + seed * 42);
+        ctxH.fillStyle = `rgb(${slabH - 38},${slabH - 38},${slabH - 38})`;
+        ctxH.beginPath();
+        ctxH.roundRect(sx, sy, bw, bh, 3);
+        ctxH.fill();
 
-      // Roughness: mirror-smooth in puddles (0.06..0.14), damp sheen on stone tops (0.28..0.46)
-      const rVal = Math.floor((1 - wetness) * (74 + seed * 48) + wetness * (14 + seed * 14));
-      ctxR.fillStyle = `rgb(${rVal},${rVal},${rVal})`;
-      ctxR.beginPath();
-      ctxR.roundRect(x + pad, y + pad, bw, bh, 4);
-      ctxR.fill();
+        ctxH.fillStyle = `rgb(${slabH},${slabH},${slabH})`;
+        ctxH.beginPath();
+        ctxH.roundRect(sx + 2.5, sy + 2.5, Math.max(4, bw - 5), Math.max(4, bh - 5), 2);
+        ctxH.fill();
+
+        // Natural matte-damp roughness on granite tops (0.46..0.72), glossy only in puddles!
+        const rVal = Math.floor((1 - wetness) * (128 + seed * 56) + wetness * (32 + seed * 24));
+        ctxR.fillStyle = `rgb(${rVal},${rVal},${rVal})`;
+        ctxR.beginPath();
+        ctxR.roundRect(sx, sy, bw, bh, 3);
+        ctxR.fill();
+      };
+
+      drawSlab(0);
+      // Tile seamlessly across horizontal wrap boundary!
+      if (x < 0) drawSlab(size);
+      if (x + stoneW > size) drawSlab(-size);
+
+      curX += stoneW;
+      idx++;
     }
+  }
+
+  // Organic fine stone speckle micro-grain over albedo & height so slabs feel carved, not plastic
+  for (let i = 0; i < 2400; i++) {
+    const gx = seededNoise(i * 1.7, 9.1) * size;
+    const gy = seededNoise(3.3, i * 2.9) * size;
+    const bright = i % 2 === 0;
+    ctxD.fillStyle = bright ? 'rgba(130,150,180,0.06)' : 'rgba(4,6,10,0.12)';
+    ctxD.fillRect(gx, gy, 2, 2);
+    ctxH.fillStyle = bright ? 'rgba(255,255,255,0.06)' : 'rgba(0,0,0,0.08)';
+    ctxH.fillRect(gx, gy, 2, 2);
   }
 
   // Smooth large-scale organic rainwater puddles across the plaza floor
   const puddleCenters: [number, number, number][] = [
-    [0.24, 0.28, 0.24],
-    [0.72, 0.22, 0.2],
-    [0.5, 0.56, 0.27],
-    [0.18, 0.78, 0.22],
-    [0.82, 0.74, 0.23],
+    [0.24, 0.28, 0.25],
+    [0.72, 0.22, 0.22],
+    [0.5, 0.56, 0.28],
+    [0.18, 0.78, 0.23],
+    [0.82, 0.74, 0.24],
   ];
   for (const [px, py, pr] of puddleCenters) {
     const g = ctxP.createRadialGradient(px * size, py * size, size * 0.03, px * size, py * size, pr * size);
@@ -195,12 +225,13 @@ function createCobblestoneTextures(): {
     ctxP.fillRect(0, 0, size, size);
   }
 
-  const normalCanvas = heightCanvasToNormalCanvas(cHeight, 3.2);
+  // Moderate Sobel normal strength (1.45) for crisp mortar seams without pillow distortion!
+  const normalCanvas = heightCanvasToNormalCanvas(cHeight, 1.45);
 
   return {
-    diffuse: configureRepeat(new THREE.CanvasTexture(cDiff), 14, 14, true),
-    roughness: configureRepeat(new THREE.CanvasTexture(cRough), 14, 14, false),
-    normal: configureRepeat(new THREE.CanvasTexture(normalCanvas), 14, 14, false),
+    diffuse: configureRepeat(new THREE.CanvasTexture(cDiff), 12, 12, true),
+    roughness: configureRepeat(new THREE.CanvasTexture(cRough), 12, 12, false),
+    normal: configureRepeat(new THREE.CanvasTexture(normalCanvas), 12, 12, false),
     puddleMask: configureRepeat(new THREE.CanvasTexture(cPuddle), 3, 3, false),
   };
 }
