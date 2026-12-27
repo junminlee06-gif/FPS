@@ -6,6 +6,7 @@ import {
   buildVictorianHumanoidRig,
   HumanoidRig,
   triggerEnemyMuzzleFlash,
+  updateEnemySniperLaser,
   updateHumanoidPose,
 } from './HumanoidRig';
 
@@ -16,6 +17,7 @@ export interface EnemyCallbacks {
   onBossPhaseTwo: (boss: EnemyEntity) => void;
   onEnemyTeleportVfx: (pos: THREE.Vector3) => void;
   onEnemyMuzzleVfx?: (pos: THREE.Vector3, color: number) => void;
+  onEnemyDamageSpark?: (pos: THREE.Vector3, color: number) => void;
 }
 
 export interface EnemyEntity {
@@ -28,6 +30,8 @@ export interface EnemyEntity {
   hitMeshes: THREE.Object3D[];
   position: THREE.Vector3;
   velocity: THREE.Vector3;
+  knockbackVel: THREE.Vector3;
+  damageSparkTimer: number;
   hp: number;
   maxHp: number;
   stagger: number;
@@ -151,6 +155,8 @@ export class EnemyManager {
       hitMeshes: rig.hitMeshes,
       position: rig.root.position,
       velocity: new THREE.Vector3(),
+      knockbackVel: new THREE.Vector3(),
+      damageSparkTimer: 0.4 + Math.random() * 0.4,
       hp,
       maxHp: hp,
       stagger: 0,
@@ -348,6 +354,7 @@ export class EnemyManager {
           lowerYawOffset: e.lowerYawOffset,
           stridePhase: e.stridePhase,
         });
+        updateEnemySniperLaser(e.rig, false, 0, playerPos, e.archetype === 'huntsman');
         // Smooth dissolve after hitting cobblestones
         if (e.deathTimer > 0.58) {
           const fade = Math.max(0, 1 - (e.deathTimer - 0.58) / 0.34);
@@ -366,6 +373,30 @@ export class EnemyManager {
       if (e.recoilTimer > 0) e.recoilTimer = Math.max(0, e.recoilTimer - dt);
       if (e.meleeSwingTimer > 0) e.meleeSwingTimer = Math.max(0, e.meleeSwingTimer - dt);
       if (e.hitFlinchTimer > 0) e.hitFlinchTimer = Math.max(0, e.hitFlinchTimer - dt);
+
+      // Integrate directional bullet impact knockback smoothly against arena colliders!
+      if (e.knockbackVel.lengthSq() > 0.002) {
+        e.position.addScaledVector(e.knockbackVel, dt);
+        e.knockbackVel.multiplyScalar(Math.max(0, 1 - dt * 9.5));
+        this.plaza.resolveCircleCollision(e.position, e.radius);
+      } else {
+        e.knockbackVel.set(0, 0, 0);
+      }
+
+      // Damaged low-HP clockwork / Silverium mechanical sparks!
+      if (!e.isMirage && e.hp > 0 && e.hp < e.maxHp * 0.42) {
+        e.damageSparkTimer -= dt;
+        if (e.damageSparkTimer <= 0) {
+          e.damageSparkTimer = e.archetype === 'boss' ? 0.35 : 0.62 + Math.random() * 0.5;
+          const sparkPos = e.position.clone().add(
+            new THREE.Vector3((Math.random() - 0.5) * 0.45, 1.05 + Math.random() * 0.55, (Math.random() - 0.5) * 0.45),
+          );
+          callbacks.onEnemyDamageSpark?.(
+            sparkPos,
+            e.archetype === 'boss' ? 0xff7090 : e.archetype === 'huntsman' ? 0x56f5d8 : 0x76d6ff,
+          );
+        }
+      }
 
       const prevX = e.position.x;
       const prevZ = e.position.z;
@@ -482,6 +513,7 @@ export class EnemyManager {
       const localMoveZ = vx * sinY + vz * cosY;
       const localMoveX = vx * cosY - vz * sinY;
 
+      const teleProg = e.telegraphDuration > 0 ? 1 - e.telegraphTimer / e.telegraphDuration : 0;
       const animOut = updateHumanoidPose(e.rig, {
         archetype: e.archetype,
         dt,
@@ -494,7 +526,7 @@ export class EnemyManager {
         deathTimer: 0,
         deathDir: e.deathDir,
         telegraphing: e.telegraphTimer > 0,
-        telegraphProgress: e.telegraphDuration > 0 ? 1 - e.telegraphTimer / e.telegraphDuration : 0,
+        telegraphProgress: teleProg,
         pendingAttack: e.pendingAttack,
         lungeActive: e.lungeActiveTimer > 0,
         recoilTimer: e.recoilTimer,
@@ -507,6 +539,15 @@ export class EnemyManager {
       });
       e.lowerYawOffset = animOut.lowerYawOffset;
       e.stridePhase = animOut.stridePhase;
+
+      // Project CoD Sniper Targeting Laser from barrel tip directly onto player during Marksman/Huntsman aim telegraph!
+      const showLaser =
+        !e.staggered &&
+        e.telegraphTimer > 0 &&
+        (e.pendingAttack === 'shoot' || e.pendingAttack === 'huntsmanSnipe' || e.pendingAttack === 'huntsmanScatter') &&
+        (e.archetype === 'marksman' || e.archetype === 'huntsman');
+      const laserTarget = new THREE.Vector3(playerPos.x, playerPos.y - 0.16, playerPos.z);
+      updateEnemySniperLaser(e.rig, showLaser, teleProg, laserTarget, e.archetype === 'huntsman');
     }
   }
 

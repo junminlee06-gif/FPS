@@ -106,6 +106,32 @@ export interface CombatTelemetry {
   peakRank: StyleRank;
 }
 
+export interface DamageIndicatorArc {
+  id: number;
+  angleDeg: number;
+  alpha: number;
+}
+
+export interface RadarBlip {
+  relX: number;
+  relZ: number;
+  kind: 'enemy' | 'boss' | 'clue' | 'barrel';
+  alert?: boolean;
+}
+
+export interface CompassMarker {
+  bearingDeg: number;
+  kind: 'enemy' | 'boss' | 'clue';
+  alert?: boolean;
+}
+
+export interface CombatMedal {
+  id: number;
+  title: string;
+  subtitle: string;
+  accent: 'gold' | 'silver' | 'crimson';
+}
+
 export interface HudSnapshot {
   phase: GamePhase;
   mode: GameMode;
@@ -134,6 +160,18 @@ export interface HudSnapshot {
   parryCooldownRatio: number;
   fanning: boolean;
   sabreComboStep: number;
+  sprinting: boolean;
+  crouching: boolean;
+  sliding: boolean;
+  steadyBreath: boolean;
+  inspecting: boolean;
+  crosshairSpread: number;
+  playerHeadingDeg: number;
+  compassMarkers: CompassMarker[];
+  radarBlips: RadarBlip[];
+  damageIndicators: DamageIndicatorArc[];
+  activeMedal: CombatMedal | null;
+  activeMedalTimer: number;
   canExecuteTarget: boolean;
   executeTargetName: string;
   nearbyClueTitle: string;
@@ -153,7 +191,7 @@ export interface HudSnapshot {
   parryFlash: number;
   executeFlash: number;
   monocleFlash: number;
-  hitmarkerKind: 'none' | 'normal' | 'crit' | 'kill';
+  hitmarkerKind: 'none' | 'normal' | 'crit' | 'kill' | 'armor';
   hitmarkerTimer: number;
   announcement: string;
   announcementSub: string;

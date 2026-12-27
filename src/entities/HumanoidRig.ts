@@ -33,6 +33,8 @@ export interface HumanoidRig {
   muzzleLeft: THREE.Object3D | null;
   muzzleFlashRight: THREE.Group | null;
   muzzleFlashLeft: THREE.Group | null;
+  sniperLaser: THREE.Mesh | null;
+  sniperLaserMat: THREE.MeshBasicMaterial | null;
   floatingSwords: THREE.Group[];
   telegraphStar: THREE.Sprite;
   staggerRing: THREE.Mesh;
@@ -1319,6 +1321,26 @@ export function buildVictorianHumanoidRig(
   staggerRing.position.y = 0.2;
   pelvisGroup.add(staggerRing);
 
+  // CoD Sniper Targeting Laser Beam (for Marksman & Clockwork Huntsman precision shots!)
+  let sniperLaser: THREE.Mesh | null = null;
+  let sniperLaserMat: THREE.MeshBasicMaterial | null = null;
+  if (archetype === 'marksman' || isHuntsman) {
+    const laserGeo = new THREE.CylinderGeometry(0.0045, 0.0085, 1, 6);
+    laserGeo.translate(0, 0.5, 0);
+    laserGeo.rotateX(Math.PI / 2);
+    sniperLaserMat = new THREE.MeshBasicMaterial({
+      color: isHuntsman ? 0x48ffe4 : 0xff3b58,
+      transparent: true,
+      opacity: 0,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    sniperLaser = new THREE.Mesh(laserGeo, sniperLaserMat);
+    sniperLaser.visible = false;
+    sniperLaser.frustumCulled = false;
+    root.add(sniperLaser);
+  }
+
   root.scale.setScalar(scale);
 
   return {
@@ -1345,6 +1367,8 @@ export function buildVictorianHumanoidRig(
     muzzleLeft,
     muzzleFlashRight,
     muzzleFlashLeft,
+    sniperLaser,
+    sniperLaserMat,
     floatingSwords,
     telegraphStar,
     staggerRing,
@@ -1352,6 +1376,45 @@ export function buildVictorianHumanoidRig(
     hitMeshes,
     fadeMaterials,
   };
+}
+
+const _laserMuzzleWorld = new THREE.Vector3();
+const _laserMuzzleLocal = new THREE.Vector3();
+
+/**
+ * Projects a tense Call of Duty sniper targeting laser beam from the enemy's rifle barrel toward the player!
+ */
+export function updateEnemySniperLaser(
+  rig: HumanoidRig,
+  active: boolean,
+  progress: number,
+  targetWorldPos: THREE.Vector3,
+  isHuntsman: boolean,
+): void {
+  if (!rig.sniperLaser || !rig.sniperLaserMat) return;
+  if (!active) {
+    rig.sniperLaser.visible = false;
+    rig.sniperLaserMat.opacity = 0;
+    return;
+  }
+
+  rig.root.updateMatrixWorld(true);
+  rig.muzzleRight.getWorldPosition(_laserMuzzleWorld);
+  _laserMuzzleLocal.copy(_laserMuzzleWorld);
+  rig.root.worldToLocal(_laserMuzzleLocal);
+
+  rig.sniperLaser.visible = true;
+  rig.sniperLaser.position.copy(_laserMuzzleLocal);
+  rig.sniperLaser.lookAt(targetWorldPos);
+
+  const dist = _laserMuzzleWorld.distanceTo(targetWorldPos);
+  const invScale = 1 / Math.max(0.01, rig.root.scale.x);
+  const pulse = progress > 0.76 ? (Math.sin(progress * 90) > 0 ? 1.35 : 0.45) : 0.75 + progress * 0.4;
+  const beamWidth = THREE.MathUtils.lerp(1.7, 0.72, progress);
+
+  rig.sniperLaser.scale.set(beamWidth, beamWidth, dist * invScale);
+  rig.sniperLaserMat.color.setHex(progress > 0.82 ? 0xffffff : isHuntsman ? 0x48ffe4 : 0xff3b58);
+  rig.sniperLaserMat.opacity = THREE.MathUtils.clamp((0.28 + progress * 0.56) * pulse, 0, 0.95);
 }
 
 /**

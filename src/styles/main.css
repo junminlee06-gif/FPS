@@ -647,13 +647,47 @@
 
 @layer hud {
   /* ============================================================== */
-  /* TOP-LEFT ACT TRACKER                                           */
+  /* TOP-LEFT ASTROLABE RADAR & ACT TRACKER                         */
   /* ============================================================== */
+  .hud-radar {
+    position: absolute;
+    inset-block-start: 1.15rem;
+    inset-inline-start: 1.25rem;
+    inline-size: 110px;
+    block-size: 110px;
+    border-radius: 50%;
+    background: radial-gradient(circle at 50% 50%, rgba(12, 20, 34, 0.84) 0%, rgba(6, 10, 18, 0.94) 100%);
+    border: 1.5px solid rgba(207, 167, 93, 0.62);
+    box-shadow:
+      0 10px 26px rgba(0, 0, 0, 0.62),
+      inset 0 0 18px rgba(139, 226, 255, 0.14);
+    backdrop-filter: blur(6px);
+    overflow: hidden;
+  }
+
+  .hud-radar-canvas {
+    display: block;
+    inline-size: 100%;
+    block-size: 100%;
+  }
+
+  .radar-ring-label {
+    position: absolute;
+    inset-block-end: 4px;
+    inset-inline-start: 50%;
+    translate: -50% 0;
+    font-family: var(--font-display);
+    font-size: 0.48rem;
+    letter-spacing: 0.24em;
+    color: rgba(242, 212, 145, 0.72);
+    text-shadow: 0 1px 4px #000;
+  }
+
   .hud-act-panel {
     position: absolute;
-    inset-block-start: 1.35rem;
-    inset-inline-start: 1.5rem;
-    padding: 0.65rem 1rem;
+    inset-block-start: 1.15rem;
+    inset-inline-start: 8.75rem;
+    padding: 0.6rem 0.92rem;
     background: var(--color-obsidian-panel);
     border-inline-start: 3px solid var(--color-gold);
     border-block: 1px solid rgba(207, 167, 93, 0.22);
@@ -665,43 +699,93 @@
     align-items: center;
     gap: 0.45rem;
     font-family: var(--font-display);
-    font-size: 0.68rem;
-    letter-spacing: 0.2em;
+    font-size: 0.66rem;
+    letter-spacing: 0.18em;
     color: var(--color-gold);
   }
 
   .act-title {
-    margin: 0.22rem 0 0.18rem;
-    font-size: 1rem;
+    margin: 0.2rem 0 0.16rem;
+    font-size: 0.94rem;
     font-weight: 700;
     color: #f8f6f0;
   }
 
   .act-remaining {
     margin: 0;
-    font-size: 0.78rem;
+    font-size: 0.76rem;
     color: var(--color-ink-muted);
   }
 
   .act-remaining strong {
     color: var(--color-silverium);
-    font-size: 0.9rem;
-    margin-inline-start: 0.25rem;
+    font-size: 0.88rem;
+    margin-inline-start: 0.22rem;
   }
 
   /* ============================================================== */
-  /* TOP-CENTER BOSS BAR (LADY CINDER)                              */
+  /* TOP-CENTER COD TACTICAL COMPASS STRIP                          */
+  /* ============================================================== */
+  .hud-compass {
+    position: absolute;
+    inset-block-start: 0.68rem;
+    inset-inline-start: 50%;
+    translate: -50% 0;
+    inline-size: min(40vw, 25.5rem);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 0.12rem;
+  }
+
+  .hud-compass-canvas {
+    display: block;
+    inline-size: 100%;
+    block-size: 34px;
+    background: linear-gradient(90deg, transparent 0%, rgba(10, 15, 25, 0.68) 18%, rgba(10, 15, 25, 0.68) 82%, transparent 100%);
+    border-block-end: 1px solid rgba(207, 167, 93, 0.3);
+    mask-image: linear-gradient(90deg, transparent 0%, #000 14%, #000 86%, transparent 100%);
+    -webkit-mask-image: linear-gradient(90deg, transparent 0%, #000 14%, #000 86%, transparent 100%);
+  }
+
+  .compass-heading-pill {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    gap: 0.25rem;
+    padding: 0.08rem 0.56rem;
+    background: rgba(10, 14, 24, 0.86);
+    border: 1px solid rgba(207, 167, 93, 0.45);
+    font-family: var(--font-display);
+    font-size: 0.65rem;
+    letter-spacing: 0.14em;
+    color: var(--color-gold-bright);
+  }
+
+  .compass-caret {
+    position: absolute;
+    inset-block-start: -6px;
+    inset-inline-start: 50%;
+    translate: -50% 0;
+    inline-size: 0;
+    block-size: 0;
+    border-inline: 5px solid transparent;
+    border-block-end: 5px solid var(--color-gold-bright);
+  }
+
+  /* ============================================================== */
+  /* TOP-CENTER BOSS BAR (BELOW COMPASS)                            */
   /* ============================================================== */
   .boss-bar {
     position: absolute;
-    inset-block-start: 1.25rem;
+    inset-block-start: 3.95rem;
     inset-inline-start: 50%;
-    transform: translateX(-50%);
-    inline-size: min(56vw, 39rem);
+    translate: -50% 0;
+    inline-size: min(52vw, 37rem);
     display: flex;
     align-items: center;
     gap: 0.85rem;
-    padding: 0.55rem 0.9rem 0.55rem 0.55rem;
+    padding: 0.52rem 0.88rem 0.52rem 0.52rem;
     background: rgba(12, 10, 18, 0.88);
     border: 1px solid rgba(207, 167, 93, 0.58);
     box-shadow: 0 12px 32px rgba(0, 0, 0, 0.65);
@@ -933,20 +1017,53 @@
     inset-inline-start: calc(50% + 5px + var(--ch-gap, 0px));
   }
 
+  /* CoD Center Directional Threat / Damage Indicator Arcs */
+  .damage-arc-layer {
+    position: absolute;
+    inset-block-start: 50%;
+    inset-inline-start: 50%;
+    inline-size: 248px;
+    block-size: 248px;
+    translate: -50% -50%;
+    pointer-events: none;
+  }
+
+  .damage-arc {
+    position: absolute;
+    inset: 0;
+    rotate: 0deg;
+    opacity: 0;
+    pointer-events: none;
+  }
+
+  .damage-arc::before {
+    content: '';
+    position: absolute;
+    inset-block-start: 0;
+    inset-inline-start: 50%;
+    inline-size: 74px;
+    block-size: 16px;
+    translate: -50% 0;
+    background: linear-gradient(180deg, rgba(255, 62, 88, 0.96) 0%, rgba(184, 24, 48, 0.72) 60%, transparent 100%);
+    clip-path: polygon(0% 100%, 16% 0%, 84% 0%, 100% 100%, 72% 45%, 28% 45%);
+    filter: drop-shadow(0 0 10px rgba(255, 52, 80, 0.85));
+  }
+
   .hitmarker {
     position: absolute;
-    inline-size: 28px;
-    block-size: 28px;
+    inline-size: 32px;
+    block-size: 32px;
     opacity: 0;
-    transform: scale(0.8);
-    transition: opacity 0.08s ease, transform 0.08s ease;
+    scale: 0.78;
+    transition: opacity 0.07s ease, scale 0.08s ease;
   }
 
   .hitmarker[data-kind='normal'],
   .hitmarker[data-kind='crit'],
-  .hitmarker[data-kind='kill'] {
+  .hitmarker[data-kind='kill'],
+  .hitmarker[data-kind='armor'] {
     opacity: 1;
-    transform: scale(1);
+    scale: 1;
   }
 
   .hm-line {
@@ -956,22 +1073,76 @@
     inline-size: 9px;
     block-size: 2px;
     background: #fff;
+    box-shadow: 0 0 4px rgba(0, 0, 0, 0.9);
     transform-origin: left center;
+  }
+
+  .hm-echo {
+    position: absolute;
+    inset-block-start: 50%;
+    inset-inline-start: 50%;
+    inline-size: 6px;
+    block-size: 2px;
+    background: var(--color-gold-bright);
+    transform-origin: left center;
+    opacity: 0;
   }
 
   .hitmarker[data-kind='crit'] .hm-line {
     background: var(--color-gold-bright);
+    inline-size: 10px;
+  }
+
+  .hitmarker[data-kind='crit'] .hm-echo {
+    opacity: 1;
+    box-shadow: 0 0 8px rgba(255, 224, 130, 0.9);
   }
 
   .hitmarker[data-kind='kill'] .hm-line {
     background: var(--color-crimson-bright);
-    inline-size: 12px;
+    inline-size: 13px;
+    box-shadow: 0 0 8px rgba(255, 76, 104, 0.9);
+  }
+
+  .hitmarker[data-kind='armor'] .hm-line {
+    background: var(--color-silverium);
+    inline-size: 10px;
+    box-shadow: 0 0 8px rgba(139, 226, 255, 0.9);
   }
 
   .hm-1 { transform: rotate(45deg) translateX(5px); }
   .hm-2 { transform: rotate(135deg) translateX(5px); }
   .hm-3 { transform: rotate(225deg) translateX(5px); }
   .hm-4 { transform: rotate(315deg) translateX(5px); }
+
+  .hm-e1 { transform: rotate(45deg) translateX(17px); }
+  .hm-e2 { transform: rotate(135deg) translateX(17px); }
+  .hm-e3 { transform: rotate(225deg) translateX(17px); }
+  .hm-e4 { transform: rotate(315deg) translateX(17px); }
+
+  .ads-breath-hint {
+    position: absolute;
+    inset-block-start: calc(50% + 148px);
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+    padding: 0.22rem 0.65rem;
+    background: rgba(10, 15, 25, 0.72);
+    border: 1px solid rgba(207, 167, 93, 0.35);
+    font-size: 0.72rem;
+    color: var(--color-silver);
+    letter-spacing: 0.06em;
+  }
+
+  .ads-breath-hint[data-steady='true'] {
+    border-color: var(--color-silverium);
+    color: var(--color-silverium);
+    box-shadow: 0 0 14px rgba(139, 226, 255, 0.3);
+  }
+
+  .ads-breath-hint[hidden] {
+    display: none;
+  }
 
   .active-reload-bar {
     position: absolute;
@@ -1031,7 +1202,10 @@
     font-size: 0.85rem;
     font-weight: 700;
     letter-spacing: 0.08em;
-    animation: pulseExec 0.65s ease-in-out infinite alternate;
+    scale: 1;
+    @media (prefers-reduced-motion: no-preference) {
+      animation: pulseExec 0.65s ease-in-out infinite alternate;
+    }
   }
 
   .execute-prompt[hidden] {
@@ -1039,18 +1213,124 @@
   }
 
   @keyframes pulseExec {
-    from { transform: scale(1); }
-    to { transform: scale(1.06); }
+    from { scale: 1; }
+    to { scale: 1.06; }
   }
 
   /* ============================================================== */
-  /* ANNOUNCEMENTS & BOSS CUT-IN                                    */
+  /* COD COMBAT MEDAL BANNER, ANNOUNCEMENTS & BOSS CUT-IN           */
   /* ============================================================== */
+  .hud-medal {
+    position: absolute;
+    inset-block-start: 11.2%;
+    inset-inline-start: 50%;
+    translate: -50% 0;
+    scale: 1;
+    display: inline-flex;
+    align-items: center;
+    gap: 0.7rem;
+    padding: 0.44rem 1.25rem 0.44rem 0.85rem;
+    background: linear-gradient(135deg, rgba(16, 22, 34, 0.92), rgba(9, 13, 22, 0.94));
+    border: 1px solid var(--color-gold-bright);
+    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.62), 0 0 20px rgba(242, 212, 145, 0.28);
+    clip-path: polygon(10px 0, calc(100% - 10px) 0, 100% 50%, calc(100% - 10px) 100%, 10px 100%, 0 50%);
+    @media (prefers-reduced-motion: no-preference) {
+      animation: medalPop 0.28s cubic-bezier(0.22, 1.32, 0.36, 1);
+    }
+  }
+
+  .hud-medal[hidden] {
+    display: none;
+  }
+
+  .hud-medal[data-accent='silver'] {
+    border-color: var(--color-silverium);
+    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.62), 0 0 22px rgba(139, 226, 255, 0.32);
+  }
+
+  .hud-medal[data-accent='crimson'] {
+    border-color: var(--color-crimson-bright);
+    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.62), 0 0 24px rgba(255, 93, 119, 0.38);
+  }
+
+  .medal-crest {
+    display: grid;
+    place-items: center;
+    inline-size: 30px;
+    block-size: 30px;
+    border-radius: 50%;
+    background: radial-gradient(circle, rgba(242, 212, 145, 0.26), rgba(207, 167, 93, 0.06));
+    border: 1px solid var(--color-gold);
+    color: var(--color-gold-bright);
+    font-size: 1rem;
+  }
+
+  .hud-medal[data-accent='silver'] .medal-crest {
+    border-color: var(--color-silverium);
+    color: var(--color-silverium);
+  }
+
+  .hud-medal[data-accent='crimson'] .medal-crest {
+    border-color: var(--color-crimson-bright);
+    color: var(--color-crimson-bright);
+  }
+
+  .medal-text {
+    display: flex;
+    flex-direction: column;
+    gap: 0.08rem;
+  }
+
+  .medal-title {
+    font-family: var(--font-display);
+    font-size: 0.92rem;
+    letter-spacing: 0.16em;
+    color: #fff;
+  }
+
+  .medal-sub {
+    font-size: 0.72rem;
+    color: var(--color-gold-bright);
+  }
+
+  .hud-medal[data-accent='silver'] .medal-sub {
+    color: var(--color-silverium);
+  }
+
+  .hud-medal[data-accent='crimson'] .medal-sub {
+    color: #ff9cb0;
+  }
+
+  @keyframes medalPop {
+    from { opacity: 0; scale: 0.76; }
+    to { opacity: 1; scale: 1; }
+  }
+
+  .posture-pill {
+    display: inline-block;
+    margin-inline-start: 0.42rem;
+    padding: 0.04rem 0.38rem;
+    font-family: var(--font-display);
+    font-size: 0.56rem;
+    letter-spacing: 0.14em;
+    color: #09101a;
+    background: var(--color-silverium);
+    border-radius: 2px;
+  }
+
+  .posture-pill[data-kind='gold'] {
+    background: var(--color-gold-bright);
+  }
+
+  .posture-pill[hidden] {
+    display: none;
+  }
+
   .hud-announcement {
     position: absolute;
-    inset-block-start: 18%;
+    inset-block-start: 21.5%;
     inset-inline-start: 50%;
-    transform: translateX(-50%);
+    translate: -50% 0;
     text-align: center;
     padding: 0.5rem 1.8rem;
     background: linear-gradient(90deg, transparent, rgba(10, 15, 25, 0.84) 22%, rgba(10, 15, 25, 0.84) 78%, transparent);

@@ -13,6 +13,15 @@ export interface RevolverFireResult {
   hand: 'right' | 'left';
 }
 
+export interface TacticalPoseState {
+  sprinting: boolean;
+  crouching: boolean;
+  sliding: boolean;
+  steadyBreath: boolean;
+}
+
+export type WeaponReloadStage = 'open' | 'eject' | 'insert' | 'close';
+
 interface RevolverAssembly {
   group: THREE.Group;
   spinPivot: THREE.Group;
@@ -231,6 +240,18 @@ export class WeaponRig {
   private flourishTimer = 0;
   private drawTimer = 0;
 
+  // CoD MW2019 Multi-Stage Tactical Weapon Inspect
+  public inspecting = false;
+  private inspectTimer = 0;
+  private inspectDuration = 2.35;
+  private inspectFoleyOpened = false;
+  private inspectFoleySpun = false;
+  private inspectFoleyClosed = false;
+
+  // CoD Barrel Heat (feeds hot-barrel rising smoke wisps after firing!)
+  public barrelHeat = 0;
+  private lastFiredHand: 'right' | 'left' = 'right';
+
   public fanning = false;
   private fanShotTimer = 0;
 
@@ -241,9 +262,26 @@ export class WeaponRig {
   public readonly reloadSweetEnd = 0.64;
   public reloadLockedOut = false;
   private casingsEjectedThisReload = false;
+  private reloadStageOpenFired = false;
+  private reloadStageInsertFired = false;
+  private reloadStageCloseFired = false;
+  private reloadAmmoSeated = false;
 
   public adsAmount = 0;
   public aiming = false;
+  private adsBreathTime = 0;
+
+  // CoD Tactical Movement State (High-Port Sprint, 42-deg Slide Tac-Stance, Crouch, Steady Breath)
+  private tacticalState: TacticalPoseState = {
+    sprinting: false,
+    crouching: false,
+    sliding: false,
+    steadyBreath: false,
+  };
+  private sprintBlend = 0;
+  private crouchBlend = 0;
+  private slideBlend = 0;
+  private steadyBreathBlend = 0;
 
   private sabreAction: 'none' | 'slashL' | 'slashR' | 'slashWave' | 'parry' | 'parrySuccess' | 'execute' = 'none';
   private sabreActionTimer = 0;
@@ -310,11 +348,36 @@ export class WeaponRig {
     this.dualAmmo = 12;
     this.dualOvercharged = 0;
     this.reloading = false;
+    this.reloadProgress = 0;
+    this.reloadAmmoSeated = false;
     this.fanning = false;
     this.aiming = false;
+    this.inspecting = false;
+    this.inspectTimer = 0;
+    this.barrelHeat = 0;
     this.sabreComboStep = 0;
     this.drawTimer = 0.36;
     this.updateShellVisuals();
+  }
+
+  /**
+   * Feeds CoD tactical locomotion state (High-Port sprint, crouch, 42-deg slide Tac-Stance, ADS steady breath).
+   */
+  public setTacticalState(next: TacticalPoseState): void {
+    this.tacticalState = next;
+    if (next.sprinting || next.sliding) {
+      this.inspecting = false;
+      this.inspectTimer = 0;
+    }
+  }
+
+  /**
+   * Returns world-space muzzle tip of the active (or most recently fired) revolver for hot-barrel gunsmoke.
+   */
+  public getActiveMuzzleWorldPos(out = new THREE.Vector3()): THREE.Vector3 {
+    const rev = this.stance === 'dual' && this.lastFiredHand === 'left' ? this.leftRev : this.rightRev;
+    rev.muzzleMarker.getWorldPosition(out);
+    return out;
   }
 
   /**
@@ -386,6 +449,13 @@ export class WeaponRig {
       metalness: 0.6,
     });
 
+    const rearTritiumMat = new THREE.MeshBasicMaterial({
+      color: isObsidian ? 0xffcf7a : 0xd8f3ff,
+    });
+    const frontTritiumMat = new THREE.MeshBasicMaterial({
+      color: isObsidian ? 0xffe49e : 0x7ef2ff,
+    });
+
     const gloveMat = new THREE.MeshStandardMaterial({
       color: 0x19171e,
       roughness: 0.54,
@@ -438,10 +508,15 @@ export class WeaponRig {
       spinPivot.add(plate);
     }
 
-    for (const sx of [-0.01, 0.01]) {
-      const rearNotch = new THREE.Mesh(new THREE.BoxGeometry(0.006, 0.015, 0.016), goldMat);
-      rearNotch.position.set(sx, 0.086, 0.048);
+    // Precision Rear U-Notch Sight Posts + Luminous Tritium Night-Sight Dots (CoD 3D ADS!)
+    for (const sx of [-0.0155, 0.0155]) {
+      const rearNotch = new THREE.Mesh(new THREE.BoxGeometry(0.0055, 0.016, 0.014), goldMat);
+      rearNotch.position.set(sx, 0.089, 0.046);
       spinPivot.add(rearNotch);
+
+      const rearDot = new THREE.Mesh(new THREE.SphereGeometry(0.0021, 8, 8), rearTritiumMat);
+      rearDot.position.set(sx, 0.094, 0.0535);
+      spinPivot.add(rearDot);
     }
 
     // 2. Sculpted Octagonal Tapered Barrel + Ventilated Top Sighting Rib
@@ -484,9 +559,14 @@ export class WeaponRig {
     crownBand.position.set(0, 0.049, muzzleZ + 0.018);
     spinPivot.add(crownBand);
 
-    const frontSight = new THREE.Mesh(new THREE.BoxGeometry(0.004, 0.02, 0.024), goldMat);
-    frontSight.position.set(0, 0.084, muzzleZ + 0.022);
+    const frontSight = new THREE.Mesh(new THREE.BoxGeometry(0.004, 0.025, 0.022), goldMat);
+    frontSight.position.set(0, 0.088, muzzleZ + 0.022);
     spinPivot.add(frontSight);
+
+    // Bright Silverium Tritium Front Target Bead aligned dead-center at y=0.096 in ADS!
+    const frontDot = new THREE.Mesh(new THREE.SphereGeometry(0.0028, 8, 8), frontTritiumMat);
+    frontDot.position.set(0, 0.096, muzzleZ + 0.0345);
+    spinPivot.add(frontDot);
 
     const bore = new THREE.Mesh(
       new THREE.CylinderGeometry(0.01, 0.01, 0.02, 12),
@@ -579,23 +659,23 @@ export class WeaponRig {
       chamberShells.push(shell);
     }
 
-    // 4. Sculpted Curved Single-Action Spur Hammer
-    hammerPivot.position.set(0, 0.048, 0.072);
+    // 4. Sculpted Low-Profile Single-Action Spur Hammer (sits cleanly below the 3D iron sight line!)
+    hammerPivot.position.set(0, 0.042, 0.074);
     const hamShape = new THREE.Shape();
-    hamShape.moveTo(-0.008, 0);
-    hamShape.lineTo(0.008, 0);
-    hamShape.quadraticCurveTo(0.016, 0.028, 0.026, 0.044);
-    hamShape.lineTo(0.012, 0.048);
-    hamShape.quadraticCurveTo(0.002, 0.032, -0.008, 0.024);
+    hamShape.moveTo(-0.007, 0);
+    hamShape.lineTo(0.007, 0);
+    hamShape.quadraticCurveTo(0.015, 0.02, 0.026, 0.031);
+    hamShape.lineTo(0.012, 0.035);
+    hamShape.quadraticCurveTo(0.002, 0.022, -0.007, 0.018);
     hamShape.closePath();
     const hamGeo = new THREE.ExtrudeGeometry(hamShape, {
-      depth: 0.012,
+      depth: 0.01,
       bevelEnabled: true,
       bevelThickness: 0.002,
       bevelSize: 0.002,
       bevelSegments: 2,
     });
-    hamGeo.translate(0, 0, -0.006);
+    hamGeo.translate(0, 0, -0.005);
     hamGeo.rotateY(-Math.PI / 2);
     hammerPivot.add(new THREE.Mesh(hamGeo, goldMat));
     spinPivot.add(hammerPivot);
@@ -867,6 +947,10 @@ export class WeaponRig {
     this.aiming = false;
     this.fanning = false;
     this.reloading = false;
+    this.reloadProgress = 0;
+    this.reloadAmmoSeated = false;
+    this.inspecting = false;
+    this.inspectTimer = 0;
     this.fanHand.visible = false;
     this.speedloaderHand.visible = false;
     this.drawTimer = 0.34;
@@ -882,12 +966,54 @@ export class WeaponRig {
 
   public triggerFlourish(): void {
     if (this.reloading || this.fanning || this.stance === 'sabre') return;
+    this.inspecting = false;
+    this.inspectTimer = 0;
     this.flourishTimer = 0.56;
   }
 
+  /**
+   * Triggers MW2019-style multi-stage tactical weapon inspection (bound to I / T).
+   */
+  public triggerInspect(): boolean {
+    if (this.reloading || this.fanning || this.aiming || this.sabreActionTimer > 0) return false;
+    this.inspecting = true;
+    this.inspectDuration = this.stance === 'sabre' ? 1.55 : 2.35;
+    this.inspectTimer = this.inspectDuration;
+    this.inspectFoleyOpened = false;
+    this.inspectFoleySpun = false;
+    this.inspectFoleyClosed = false;
+    this.flourishTimer = 0;
+    return true;
+  }
+
+  public cancelInspect(): void {
+    this.inspecting = false;
+    this.inspectTimer = 0;
+  }
+
   public addLookSway(dx: number, dy: number): void {
-    this.swayX = THREE.MathUtils.clamp(this.swayX - dx * 0.00024, -0.046, 0.046);
-    this.swayY = THREE.MathUtils.clamp(this.swayY + dy * 0.00024, -0.038, 0.038);
+    const adsDamp = 1 - this.adsAmount * 0.65;
+    this.swayX = THREE.MathUtils.clamp(this.swayX - dx * 0.00024 * adsDamp, -0.046, 0.046);
+    this.swayY = THREE.MathUtils.clamp(this.swayY + dy * 0.00024 * adsDamp, -0.038, 0.038);
+  }
+
+  private completeSeatedReloadForCancel(): void {
+    this.reloading = false;
+    this.reloadProgress = 0;
+    this.reloadAmmoSeated = false;
+    this.speedloaderHand.visible = false;
+    if (this.stance === 'dual') {
+      this.dualAmmo = 12;
+      this.dualOvercharged = 0;
+      this.leftRev.targetCylinderAngle += Math.PI;
+      this.leftRev.recoilRollVel += 4.5;
+    } else {
+      this.singleAmmo = 6;
+      this.singleOvercharged = 0;
+    }
+    this.rightRev.targetCylinderAngle += Math.PI;
+    this.rightRev.recoilRollVel -= 4.5;
+    this.updateShellVisuals();
   }
 
   private fireSingleAssembly(
@@ -897,12 +1023,17 @@ export class WeaponRig {
     isFanShot: boolean,
     isDualMode: boolean,
   ): RevolverFireResult {
+    this.inspecting = false;
+    this.inspectTimer = 0;
+    this.lastFiredHand = hand;
+    this.barrelHeat = Math.min(1.45, this.barrelHeat + (isFanShot ? 0.28 : 0.38));
+
     // Punchy spring-damper ballistic recoil impulses (instant kickback + upward muzzle flip + torsional wrist roll!)
-    const adsScale = this.adsAmount > 0.6 ? 0.58 : 1.0;
+    const adsScale = this.adsAmount > 0.6 ? 0.54 : 1.0;
     const kickScale = isFanShot ? 1.24 : isDualMode ? 0.92 : 1.05;
-    rev.recoilPosVel += 1.55 * kickScale * adsScale;
+    rev.recoilPosVel += 1.58 * kickScale * adsScale;
     rev.recoilPitchVel += 9.8 * kickScale * adsScale;
-    rev.recoilRollVel += (hand === 'right' ? -1 : 1) * (3.4 + Math.random() * 1.6) * kickScale;
+    rev.recoilRollVel += (hand === 'right' ? -1 : 1) * (3.2 + Math.random() * 1.5) * kickScale * (this.adsAmount > 0.6 ? 0.45 : 1);
     rev.triggerPull = 1.0;
     rev.thumbCockTimer = isFanShot ? 0.06 : 0.24;
     rev.hammerAngle = -0.82;
@@ -924,11 +1055,14 @@ export class WeaponRig {
     const muzzleWorldPos = new THREE.Vector3();
     rev.muzzleMarker.getWorldPosition(muzzleWorldPos);
 
-    const spread = isFanShot
+    let spread = isFanShot
       ? 0.034
       : isDualMode
         ? 0.017
-        : THREE.MathUtils.lerp(0.01, 0.0011, this.adsAmount);
+        : THREE.MathUtils.lerp(0.01, 0.0009, this.adsAmount);
+    if (this.tacticalState.crouching) spread *= 0.65;
+    if (this.tacticalState.sliding) spread *= 1.12;
+    if (this.tacticalState.steadyBreath && this.adsAmount > 0.65) spread *= 0.35;
 
     return {
       fired: true,
@@ -956,6 +1090,11 @@ export class WeaponRig {
       fanning: isFanShot,
       hand: 'right',
     };
+
+    // CoD Reload-Cancel: once cartridges are seated (>= 74%), firing snaps cylinder shut & fires immediately!
+    if (this.reloading && this.reloadAmmoSeated) {
+      this.completeSeatedReloadForCancel();
+    }
 
     if (this.reloading || (!isFanShot && this.fireCooldown > 0) || this.ammo <= 0) {
       return emptyRes;
@@ -987,6 +1126,9 @@ export class WeaponRig {
   }
 
   public tryFireTwinSalvo(): RevolverFireResult[] {
+    if (this.reloading && this.reloadAmmoSeated) {
+      this.completeSeatedReloadForCancel();
+    }
     if (this.stance !== 'dual' || this.reloading || this.fireCooldown > 0 || this.dualAmmo <= 0) {
       return [];
     }
@@ -1011,9 +1153,14 @@ export class WeaponRig {
   }
 
   public startFanTheHammer(): boolean {
+    if (this.reloading && this.reloadAmmoSeated) {
+      this.completeSeatedReloadForCancel();
+    }
     if (this.reloading || this.fanning) return false;
     if (this.stance === 'sabre') this.setStance('revolver');
     if (this.ammo <= 0) return false;
+    this.inspecting = false;
+    this.inspectTimer = 0;
     this.aiming = false;
     this.fanning = true;
     this.fanShotTimer = 0;
@@ -1029,6 +1176,7 @@ export class WeaponRig {
       if (this.reloadProgress >= this.reloadSweetStart && this.reloadProgress <= this.reloadSweetEnd) {
         this.reloading = false;
         this.reloadProgress = 0;
+        this.reloadAmmoSeated = false;
         this.speedloaderHand.visible = false;
         if (this.stance === 'dual') {
           this.dualAmmo = 12;
@@ -1053,6 +1201,8 @@ export class WeaponRig {
       return 'ignored';
     }
 
+    this.inspecting = false;
+    this.inspectTimer = 0;
     this.aiming = false;
     this.fanning = false;
     this.fanHand.visible = false;
@@ -1060,12 +1210,17 @@ export class WeaponRig {
     this.reloadProgress = 0;
     this.reloadLockedOut = false;
     this.casingsEjectedThisReload = false;
+    this.reloadStageOpenFired = false;
+    this.reloadStageInsertFired = false;
+    this.reloadStageCloseFired = false;
+    this.reloadAmmoSeated = false;
     return 'started';
   }
 
   public instantSilverReload(): void {
     this.reloading = false;
     this.reloadProgress = 0;
+    this.reloadAmmoSeated = false;
     this.speedloaderHand.visible = false;
     this.singleAmmo = 6;
     this.singleOvercharged = 6;
@@ -1085,6 +1240,9 @@ export class WeaponRig {
       return { triggered: false, isCrescentWave: false, comboStep: this.sabreComboStep };
     }
 
+    this.inspecting = false;
+    this.inspectTimer = 0;
+
     if (this.stance === 'sabre') {
       this.sabreComboStep = (this.sabreComboStep % 3) + 1;
       this.sabreComboResetTimer = 1.15;
@@ -1103,6 +1261,8 @@ export class WeaponRig {
 
   public triggerQuickParry(): boolean {
     if (this.parryCooldown > 0 || this.sabreAction === 'execute') return false;
+    this.inspecting = false;
+    this.inspectTimer = 0;
     this.sabreAction = 'parry';
     this.sabreActionDuration = 0.36;
     this.sabreActionTimer = this.sabreActionDuration;
@@ -1120,6 +1280,8 @@ export class WeaponRig {
   }
 
   public triggerExecutionVisual(): void {
+    this.inspecting = false;
+    this.inspectTimer = 0;
     this.sabreAction = 'execute';
     this.sabreActionDuration = 0.48;
     this.sabreActionTimer = 0.48;
@@ -1162,7 +1324,13 @@ export class WeaponRig {
     }
   }
 
-  private tickAssemblyMechanical(rev: RevolverAssembly, dt: number, swingDir: number): void {
+  private tickAssemblyMechanical(
+    rev: RevolverAssembly,
+    dt: number,
+    swingDir: number,
+    inspectCylOpen: number,
+    inspectSpinSpeed: number,
+  ): void {
     // 1. Muzzle & cylinder-gap flash decay
     if (rev.muzzleFlashTimer > 0) {
       rev.muzzleFlashTimer = Math.max(0, rev.muzzleFlashTimer - dt);
@@ -1177,18 +1345,18 @@ export class WeaponRig {
     }
 
     // 2. Critically-damped Spring-Damper Ballistic Recoil Physics (crisp punch + realistic barrel settle!)
-    const posK = 220;
-    const posD = 22;
+    const posK = 225;
+    const posD = 23;
     rev.recoilPosVel += (-posK * rev.recoilPos - posD * rev.recoilPosVel) * dt;
     rev.recoilPos = THREE.MathUtils.clamp(rev.recoilPos + rev.recoilPosVel * dt, -0.02, 0.12);
 
-    const pitchK = 190;
-    const pitchD = 19;
+    const pitchK = 195;
+    const pitchD = 20;
     rev.recoilPitchVel += (-pitchK * rev.recoilPitch - pitchD * rev.recoilPitchVel) * dt;
     rev.recoilPitch = THREE.MathUtils.clamp(rev.recoilPitch + rev.recoilPitchVel * dt, -0.14, 0.65);
 
-    const rollK = 160;
-    const rollD = 17;
+    const rollK = 165;
+    const rollD = 18;
     rev.recoilRollVel += (-rollK * rev.recoilRoll - rollD * rev.recoilRollVel) * dt;
     rev.recoilRoll = THREE.MathUtils.clamp(rev.recoilRoll + rev.recoilRollVel * dt, -0.45, 0.45);
 
@@ -1204,11 +1372,14 @@ export class WeaponRig {
       rev.hammerAngle = THREE.MathUtils.lerp(rev.hammerAngle, -0.58 * cockArc, Math.min(1, dt * 26));
     } else {
       rev.thumbPivot.rotation.x = THREE.MathUtils.lerp(rev.thumbPivot.rotation.x, 0, Math.min(1, dt * 16));
-      rev.hammerAngle = THREE.MathUtils.lerp(rev.hammerAngle, 0, Math.min(1, dt * 18));
+      rev.hammerAngle = THREE.MathUtils.lerp(rev.hammerAngle, -0.26 * this.adsAmount, Math.min(1, dt * 18));
     }
     rev.hammerPivot.rotation.x = rev.hammerAngle;
 
-    // 4. Cylinder ratchet & swing-out reload mechanism
+    // 4. Cylinder ratchet & swing-out mechanism (Reload OR MW2019 Inspect!)
+    if (inspectSpinSpeed > 0) {
+      rev.targetCylinderAngle += dt * inspectSpinSpeed;
+    }
     rev.cylinderAngle = THREE.MathUtils.lerp(rev.cylinderAngle, rev.targetCylinderAngle, Math.min(1, dt * 22));
     rev.cylinderDrum.rotation.z = rev.cylinderAngle;
 
@@ -1218,6 +1389,8 @@ export class WeaponRig {
       const openPhase = p < 0.16 ? p / 0.16 : p > 0.84 ? (1 - p) / 0.16 : 1;
       swingAngle = openPhase * 1.18 * swingDir;
       rev.cylinderDrum.rotation.z += dt * 7.5 * openPhase;
+    } else if (inspectCylOpen > 0.001) {
+      swingAngle = inspectCylOpen * 1.16 * swingDir;
     }
     rev.cylinderSwingPivot.rotation.z = swingAngle;
   }
@@ -1229,11 +1402,14 @@ export class WeaponRig {
     onFanShot: (res: RevolverFireResult) => void,
     onReloadEjectCasings: (origin: THREE.Vector3) => void,
     onReloadComplete: () => void,
+    onReloadStage?: (stage: WeaponReloadStage) => void,
+    onInspectSpin?: () => void,
   ): void {
     if (this.fireCooldown > 0) this.fireCooldown -= dt;
     if (this.parryActiveTimer > 0) this.parryActiveTimer -= dt;
     if (this.parryCooldown > 0) this.parryCooldown = Math.max(0, this.parryCooldown - dt);
     if (this.drawTimer > 0) this.drawTimer = Math.max(0, this.drawTimer - dt);
+    if (this.barrelHeat > 0) this.barrelHeat = Math.max(0, this.barrelHeat - dt * 0.44);
     if (this.sabreComboResetTimer > 0) {
       this.sabreComboResetTimer -= dt;
       if (this.sabreComboResetTimer <= 0) this.sabreComboStep = 0;
@@ -1254,11 +1430,37 @@ export class WeaponRig {
     if (this.reloading) {
       const rate = this.reloadLockedOut ? 0.72 : 1.0;
       this.reloadProgress += (dt * rate) / this.reloadDuration;
+
+      if (!this.reloadStageOpenFired && this.reloadProgress >= 0.04) {
+        this.reloadStageOpenFired = true;
+        onReloadStage?.('open');
+      }
       if (!this.casingsEjectedThisReload && this.reloadProgress >= 0.2) {
         this.casingsEjectedThisReload = true;
+        onReloadStage?.('eject');
         const pos = new THREE.Vector3();
         this.rightRev.cylinderDrum.getWorldPosition(pos);
         onReloadEjectCasings(pos);
+      }
+      if (!this.reloadStageInsertFired && this.reloadProgress >= 0.5) {
+        this.reloadStageInsertFired = true;
+        onReloadStage?.('insert');
+      }
+      // Seat fresh brass into cylinder visual at 74% so CoD Reload-Cancel works seamlessly!
+      if (!this.reloadAmmoSeated && this.reloadProgress >= 0.74) {
+        this.reloadAmmoSeated = true;
+        if (this.stance === 'dual') {
+          this.dualAmmo = 12;
+          this.dualOvercharged = 0;
+        } else {
+          this.singleAmmo = 6;
+          this.singleOvercharged = 0;
+        }
+        this.updateShellVisuals();
+      }
+      if (!this.reloadStageCloseFired && this.reloadProgress >= 0.85) {
+        this.reloadStageCloseFired = true;
+        onReloadStage?.('close');
       }
 
       // Animate brass & Silverium speedloader off-hand inserting fresh cartridges into swung-out cylinder!
@@ -1280,6 +1482,7 @@ export class WeaponRig {
       if (this.reloadProgress >= 1) {
         this.reloading = false;
         this.reloadProgress = 0;
+        this.reloadAmmoSeated = false;
         this.speedloaderHand.visible = false;
         if (this.stance === 'dual') {
           this.dualAmmo = 12;
@@ -1299,8 +1502,119 @@ export class WeaponRig {
       this.speedloaderHand.visible = false;
     }
 
-    const targetAds = this.aiming && this.stance === 'revolver' && !this.reloading && !this.fanning ? 1 : 0;
-    this.adsAmount = THREE.MathUtils.lerp(this.adsAmount, targetAds, Math.min(1, dt * 16));
+    // Cancel inspect if player aims
+    if (this.aiming && this.inspecting) {
+      this.inspecting = false;
+      this.inspectTimer = 0;
+    }
+
+    // Smooth CoD tactical pose blends
+    const canSprintPose =
+      this.tacticalState.sprinting &&
+      !this.aiming &&
+      !this.reloading &&
+      !this.fanning &&
+      !this.inspecting &&
+      !this.tacticalState.sliding &&
+      this.sabreActionTimer <= 0;
+    const canSlidePose = this.tacticalState.sliding && !this.reloading && !this.inspecting;
+
+    this.sprintBlend = THREE.MathUtils.lerp(this.sprintBlend, canSprintPose ? 1 : 0, Math.min(1, dt * 11));
+    this.slideBlend = THREE.MathUtils.lerp(this.slideBlend, canSlidePose ? 1 : 0, Math.min(1, dt * 14));
+    this.crouchBlend = THREE.MathUtils.lerp(
+      this.crouchBlend,
+      this.tacticalState.crouching && !canSlidePose ? 1 : 0,
+      Math.min(1, dt * 10),
+    );
+    this.steadyBreathBlend = THREE.MathUtils.lerp(
+      this.steadyBreathBlend,
+      this.tacticalState.steadyBreath && this.aiming ? 1 : 0,
+      Math.min(1, dt * 9),
+    );
+
+    const targetAds =
+      this.aiming && this.stance === 'revolver' && !this.reloading && !this.fanning && !this.tacticalState.sliding
+        ? 1
+        : 0;
+    this.adsAmount = THREE.MathUtils.lerp(this.adsAmount, targetAds, Math.min(1, dt * 19));
+    this.adsBreathTime += dt;
+
+    // MW2019 Multi-Stage Tactical Weapon Inspection Choreography
+    let inspX = 0;
+    let inspY = 0;
+    let inspZ = 0;
+    let inspRotX = 0;
+    let inspRotY = 0;
+    let inspRotZ = 0;
+    let inspSpinX = 0;
+    let inspCylOpen = 0;
+    let inspCylSpinSpeed = 0;
+
+    if (this.inspecting) {
+      this.inspectTimer = Math.max(0, this.inspectTimer - dt);
+      const p = 1 - this.inspectTimer / this.inspectDuration;
+
+      if (this.stance !== 'sabre') {
+        const smooth = (t: number) => t * t * (3 - 2 * t);
+        if (p < 0.24) {
+          // Stage 1: Raise and tilt to admire sterling filigree side-plate & gold medallion
+          const t = smooth(p / 0.24);
+          inspX = -0.068 * t;
+          inspY = 0.028 * t;
+          inspZ = 0.055 * t;
+          inspRotX = 0.16 * t;
+          inspRotY = 0.78 * t;
+          inspRotZ = 0.48 * t;
+        } else if (p < 0.58) {
+          // Stage 2: Flip latch, swing out cylinder & spin chambers to check glowing primers!
+          const t = (p - 0.24) / 0.34;
+          if (!this.inspectFoleyOpened) {
+            this.inspectFoleyOpened = true;
+            onReloadStage?.('open');
+          }
+          if (!this.inspectFoleySpun && t > 0.28) {
+            this.inspectFoleySpun = true;
+            onInspectSpin?.();
+          }
+          inspCylOpen = t < 0.18 ? smooth(t / 0.18) : t > 0.84 ? smooth((1 - t) / 0.16) : 1;
+          inspCylSpinSpeed = t > 0.22 && t < 0.76 ? 15.5 : 0;
+          inspX = -0.068 - Math.sin(t * Math.PI) * 0.018;
+          inspY = 0.028 + Math.sin(t * Math.PI) * 0.014;
+          inspZ = 0.065;
+          inspRotX = 0.16 - Math.sin(t * Math.PI) * 0.24;
+          inspRotY = 0.78 - Math.sin(t * Math.PI) * 0.28;
+          inspRotZ = 0.48 + Math.sin(t * Math.PI) * 0.36;
+        } else if (p < 0.78) {
+          // Stage 3: Snap cylinder shut & roll weapon over to inspect opposite walnut grip
+          const t = smooth((p - 0.58) / 0.2);
+          if (!this.inspectFoleyClosed) {
+            this.inspectFoleyClosed = true;
+            onReloadStage?.('close');
+            this.rightRev.recoilRollVel -= 5.2;
+          }
+          inspX = THREE.MathUtils.lerp(-0.068, -0.025, t);
+          inspY = THREE.MathUtils.lerp(0.028, 0.012, t);
+          inspZ = THREE.MathUtils.lerp(0.065, 0.035, t);
+          inspRotX = THREE.MathUtils.lerp(0.16, 0.08, t);
+          inspRotY = THREE.MathUtils.lerp(0.78, -0.66, t);
+          inspRotZ = THREE.MathUtils.lerp(0.48, -0.46, t);
+        } else {
+          // Stage 4: Crisp trigger-guard twirl back to combat ready!
+          const t = smooth((p - 0.78) / 0.22);
+          inspX = THREE.MathUtils.lerp(-0.025, 0, t);
+          inspY = THREE.MathUtils.lerp(0.012, 0, t);
+          inspZ = THREE.MathUtils.lerp(0.035, 0, t);
+          inspRotX = THREE.MathUtils.lerp(0.08, 0, t);
+          inspRotY = THREE.MathUtils.lerp(-0.66, 0, t);
+          inspRotZ = THREE.MathUtils.lerp(-0.46, 0, t);
+          inspSpinX = t * Math.PI * 2;
+        }
+      }
+
+      if (this.inspectTimer <= 0) {
+        this.inspecting = false;
+      }
+    }
 
     // Dynamic Look Sway, Strafe Tilt, Vertical Jump/Land Suspension Spring & Figure-8 Walk Cadence!
     this.swayX = THREE.MathUtils.lerp(this.swayX, 0, Math.min(1, dt * 11));
@@ -1310,14 +1624,25 @@ export class WeaponRig {
     this.vertVel += (-140 * this.vertOffset - 18 * this.vertVel) * dt;
     this.vertOffset = THREE.MathUtils.clamp(this.vertOffset + this.vertVel * dt, -0.055, 0.045);
 
-    this.bobPhase += isGrounded && moveSpeedRatio > 0.08 ? dt * (9.2 + moveSpeedRatio * 4.8) : dt * 1.65;
-    const bobAmp = isGrounded ? (0.0035 + moveSpeedRatio * 0.013) * (1 - this.adsAmount * 0.82) : 0.0018;
+    const cadenceBoost = this.sprintBlend > 0.35 ? 1.38 : this.crouchBlend > 0.5 ? 0.72 : 1.0;
+    this.bobPhase += isGrounded && moveSpeedRatio > 0.08 ? dt * (9.2 + moveSpeedRatio * 5.2) * cadenceBoost : dt * 1.65;
+    const bobAmp =
+      isGrounded && this.slideBlend < 0.4
+        ? (0.0032 + moveSpeedRatio * (0.013 + this.sprintBlend * 0.01)) *
+          (1 - this.adsAmount * 0.88) *
+          (1 - this.crouchBlend * 0.35)
+        : 0.0014;
     // True figure-8 footsteps (horizontal 1x cosine, vertical 2x sine!)
-    const bobX = Math.cos(this.bobPhase * 0.5) * bobAmp * 1.25;
-    const bobY = Math.sin(this.bobPhase) * bobAmp * 1.05;
+    const bobX = Math.cos(this.bobPhase * 0.5) * bobAmp * 1.3;
+    const bobY = Math.sin(this.bobPhase) * bobAmp * 1.1;
 
-    this.tickAssemblyMechanical(this.rightRev, dt, 1);
-    this.tickAssemblyMechanical(this.leftRev, dt, -1);
+    // CoD ADS Figure-8 Idle Breath Sway (steadied by holding Shift!)
+    const breathAmp = this.adsAmount * (1 - this.steadyBreathBlend * 0.92);
+    const adsBreathX = Math.sin(this.adsBreathTime * 1.15) * 0.0024 * breathAmp;
+    const adsBreathY = Math.sin(this.adsBreathTime * 2.3) * 0.0016 * breathAmp;
+
+    this.tickAssemblyMechanical(this.rightRev, dt, 1, inspCylOpen, inspCylSpinSpeed);
+    this.tickAssemblyMechanical(this.leftRev, dt, -1, this.stance === 'dual' ? inspCylOpen : 0, inspCylSpinSpeed);
 
     // Quick-draw holster flick + cowboy flourish spin
     let flourishX = 0;
@@ -1336,40 +1661,104 @@ export class WeaponRig {
       if (p > 0.82) reloadFlick = Math.sin(((p - 0.82) / 0.18) * Math.PI) * 0.55;
     }
 
+    // CoD Tactical Pose Offsets:
+    // - True 3D Iron-Sight ADS aligns glowing front bead (y=0.096) dead-center at screen (0, 0)!
+    // - High-Port Tactical Sprint raises barrel sharply upward & across chest with vigorous pump!
+    // - 42-deg Slide Tac-Stance cants gun inward & low for stylish mid-slide fire!
     const hideRight = this.stance === 'sabre' ? 1 : this.sabreActionTimer > 0 ? 0.55 : 0;
-    const rightX =
-      this.stance === 'dual'
-        ? 0.215 + hideRight * 0.16
-        : THREE.MathUtils.lerp(0.185, 0.0, this.adsAmount) + hideRight * 0.16;
-    const rightY =
-      THREE.MathUtils.lerp(-0.142, -0.118, this.adsAmount) - hideRight * 0.28 - drawCurve * 0.24 + this.vertOffset;
-    const rightZ = THREE.MathUtils.lerp(-0.42, -0.37, this.adsAmount) + this.rightRev.recoilPos;
+    const sprintPumpY = Math.abs(Math.sin(this.bobPhase * 0.5)) * 0.018 * this.sprintBlend;
+    const sprintPumpX = Math.cos(this.bobPhase * 0.5) * 0.022 * this.sprintBlend;
 
-    this.rightRev.group.position.set(rightX + bobX + this.swayX, rightY - bobY + this.swayY, rightZ);
+    const rightX =
+      (this.stance === 'dual'
+        ? 0.215 - this.sprintBlend * 0.032 - this.slideBlend * 0.03
+        : THREE.MathUtils.lerp(0.185, 0.0, this.adsAmount) -
+          this.sprintBlend * 0.055 -
+          this.slideBlend * 0.052 +
+          inspX) +
+      hideRight * 0.16 +
+      sprintPumpX;
+
+    const rightY =
+      THREE.MathUtils.lerp(-0.142, -0.096, this.adsAmount) +
+      this.sprintBlend * 0.036 -
+      this.slideBlend * 0.024 -
+      this.crouchBlend * 0.011 * (1 - this.adsAmount) +
+      sprintPumpY +
+      inspY -
+      hideRight * 0.28 -
+      drawCurve * 0.24 +
+      this.vertOffset;
+
+    const rightZ =
+      THREE.MathUtils.lerp(-0.42, -0.39, this.adsAmount) +
+      this.sprintBlend * 0.032 +
+      this.crouchBlend * 0.016 * (1 - this.adsAmount) +
+      inspZ +
+      this.rightRev.recoilPos;
+
+    this.rightRev.group.position.set(
+      rightX + bobX + this.swayX + adsBreathX,
+      rightY - bobY + this.swayY + adsBreathY,
+      rightZ,
+    );
+
+    const idlePitch = (this.fanning ? -0.05 : 0.018) * (1 - this.adsAmount);
     this.rightRev.group.rotation.set(
-      this.rightRev.recoilPitch - reloadTilt * 0.44 - drawCurve * 0.9 + (this.fanning ? -0.05 : 0.02),
-      0.06 * (1 - this.adsAmount) + this.swayX * 1.45,
+      this.rightRev.recoilPitch -
+        reloadTilt * 0.44 -
+        drawCurve * 0.9 +
+        idlePitch +
+        this.sprintBlend * (this.stance === 'dual' ? 0.44 : 0.62) -
+        this.slideBlend * 0.05 +
+        inspRotX,
+      0.06 * (1 - this.adsAmount) +
+        this.swayX * (1.45 - this.adsAmount * 1.1) +
+        this.sprintBlend * (this.stance === 'dual' ? 0.28 : 0.44) +
+        inspRotY,
       this.rightRev.recoilRoll +
         reloadTilt * 0.52 -
         reloadFlick -
-        this.strafeLean * 0.085 * (1 - this.adsAmount * 0.7) +
+        this.strafeLean * 0.085 * (1 - this.adsAmount * 0.78) +
+        this.sprintBlend * 0.36 +
+        this.slideBlend * 0.72 +
+        this.crouchBlend * 0.065 * (1 - this.adsAmount) +
+        inspRotZ +
         (this.fanning && this.stance === 'revolver' ? 0.28 : this.stance === 'dual' ? -0.08 : 0),
     );
-    this.rightRev.spinPivot.rotation.x = flourishX + drawCurve * Math.PI * 1.3;
+    this.rightRev.spinPivot.rotation.x = flourishX + inspSpinX + drawCurve * Math.PI * 1.3;
 
     const showLeft = this.stance === 'dual' && this.sabreActionTimer <= 0;
-    const targetLeftY = showLeft ? -0.142 - bobY + this.swayY + this.vertOffset - drawCurve * 0.24 : -0.78;
+    const targetLeftY = showLeft
+      ? -0.142 +
+        this.sprintBlend * 0.032 -
+        this.slideBlend * 0.022 -
+        this.crouchBlend * 0.01 +
+        sprintPumpY +
+        inspY -
+        bobY +
+        this.swayY +
+        this.vertOffset -
+        drawCurve * 0.24
+      : -0.78;
     this.leftRev.group.position.set(
-      -0.215 - bobX + this.swayX,
+      -0.215 + this.sprintBlend * 0.032 + this.slideBlend * 0.03 - inspX * 0.8 - bobX - sprintPumpX + this.swayX,
       THREE.MathUtils.lerp(this.leftRev.group.position.y, targetLeftY, Math.min(1, dt * 15)),
-      -0.42 + this.leftRev.recoilPos,
+      -0.42 + this.sprintBlend * 0.03 + inspZ + this.leftRev.recoilPos,
     );
     this.leftRev.group.rotation.set(
-      this.leftRev.recoilPitch - reloadTilt * 0.44 - drawCurve * 0.9 + 0.02,
-      -0.06 + this.swayX * 1.45,
-      this.leftRev.recoilRoll - reloadTilt * 0.52 + reloadFlick - this.strafeLean * 0.085 + 0.08,
+      this.leftRev.recoilPitch - reloadTilt * 0.44 - drawCurve * 0.9 + 0.018 + this.sprintBlend * 0.44 + inspRotX,
+      -0.06 + this.swayX * 1.45 - this.sprintBlend * 0.28 - inspRotY,
+      this.leftRev.recoilRoll -
+        reloadTilt * 0.52 +
+        reloadFlick -
+        this.strafeLean * 0.085 -
+        this.sprintBlend * 0.34 -
+        this.slideBlend * 0.64 -
+        inspRotZ +
+        0.08,
     );
-    this.leftRev.spinPivot.rotation.x = flourishX + drawCurve * Math.PI * 1.3;
+    this.leftRev.spinPivot.rotation.x = flourishX + inspSpinX + drawCurve * Math.PI * 1.3;
     this.leftRev.group.visible = showLeft || this.leftRev.group.position.y > -0.68;
 
     if (this.fanning && this.stance === 'revolver') {
@@ -1427,23 +1816,44 @@ export class WeaponRig {
       }
     } else if (this.stance === 'sabre') {
       this.sabreGroup.visible = true;
-      this.sabreGroup.position.lerp(
-        new THREE.Vector3(
-          -0.18 - bobX * 1.1 + this.swayX,
-          -0.19 - bobY + this.swayY + this.vertOffset - drawCurve * 0.3,
-          -0.44,
-        ),
-        Math.min(1, dt * 13),
-      );
-      this.sabreGroup.rotation.x = THREE.MathUtils.lerp(this.sabreGroup.rotation.x, 0.22 - drawCurve * 0.85, Math.min(1, dt * 12));
-      this.sabreGroup.rotation.y = THREE.MathUtils.lerp(this.sabreGroup.rotation.y, 0.32 + this.swayX, Math.min(1, dt * 12));
-      this.sabreGroup.rotation.z = THREE.MathUtils.lerp(
-        this.sabreGroup.rotation.z,
-        0.16 - this.strafeLean * 0.1,
-        Math.min(1, dt * 12),
-      );
-      this.sabreBladeGlowMat.emissive.setHex(0x52c8ff);
-      this.sabreBladeGlowMat.emissiveIntensity = 1.65;
+      if (this.inspecting) {
+        // Horizontal blade-gleam inspection across eye line!
+        const p = 1 - this.inspectTimer / this.inspectDuration;
+        const arc = Math.sin(p * Math.PI);
+        const tilt = Math.sin(p * Math.PI * 2) * 0.35;
+        this.sabreGroup.position.lerp(new THREE.Vector3(-0.08 + arc * 0.14, -0.08 + arc * 0.06, -0.42), Math.min(1, dt * 10));
+        this.sabreGroup.rotation.x = THREE.MathUtils.lerp(this.sabreGroup.rotation.x, 0.06 + tilt * 0.5, Math.min(1, dt * 10));
+        this.sabreGroup.rotation.y = THREE.MathUtils.lerp(this.sabreGroup.rotation.y, 1.18 * arc + 0.32 * (1 - arc), Math.min(1, dt * 10));
+        this.sabreGroup.rotation.z = THREE.MathUtils.lerp(this.sabreGroup.rotation.z, 1.12 * arc + tilt, Math.min(1, dt * 10));
+        this.sabreBladeGlowMat.emissive.setHex(0x88e8ff);
+        this.sabreBladeGlowMat.emissiveIntensity = 1.9 + arc * 1.6;
+      } else {
+        this.sabreGroup.position.lerp(
+          new THREE.Vector3(
+            -0.18 - bobX * 1.1 + this.swayX - this.sprintBlend * 0.06 + this.slideBlend * 0.08,
+            -0.19 - bobY + this.swayY + this.vertOffset - drawCurve * 0.3 + this.sprintBlend * 0.04,
+            -0.44 + this.sprintBlend * 0.05,
+          ),
+          Math.min(1, dt * 13),
+        );
+        this.sabreGroup.rotation.x = THREE.MathUtils.lerp(
+          this.sabreGroup.rotation.x,
+          0.22 - drawCurve * 0.85 + this.sprintBlend * 0.28 - this.slideBlend * 0.25,
+          Math.min(1, dt * 12),
+        );
+        this.sabreGroup.rotation.y = THREE.MathUtils.lerp(
+          this.sabreGroup.rotation.y,
+          0.32 + this.swayX - this.sprintBlend * 0.22,
+          Math.min(1, dt * 12),
+        );
+        this.sabreGroup.rotation.z = THREE.MathUtils.lerp(
+          this.sabreGroup.rotation.z,
+          0.16 - this.strafeLean * 0.1 + this.sprintBlend * 0.36 + this.slideBlend * 0.52,
+          Math.min(1, dt * 12),
+        );
+        this.sabreBladeGlowMat.emissive.setHex(0x52c8ff);
+        this.sabreBladeGlowMat.emissiveIntensity = 1.65;
+      }
     } else {
       this.sabreGroup.position.lerp(new THREE.Vector3(-0.58, -1.25, -0.32), Math.min(1, dt * 16));
       this.sabreGroup.rotation.x = THREE.MathUtils.lerp(this.sabreGroup.rotation.x, -0.6, Math.min(1, dt * 14));

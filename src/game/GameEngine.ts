@@ -12,7 +12,10 @@ import { updateStylizedShaderTime } from '../engine/StylizedMaterials';
 import { EnemyEntity, EnemyManager } from '../entities/EnemyManager';
 import {
   CombatFeedItem,
+  CombatMedal,
   CombatTelemetry,
+  CompassMarker,
+  DamageIndicatorArc,
   EnemyArchetype,
   FloatingDamageEvent,
   GameMode,
@@ -20,6 +23,7 @@ import {
   GameSettings,
   HudSnapshot,
   ProjectileData,
+  RadarBlip,
   StyleRank,
 } from '../types';
 import { VfxManager } from '../vfx/VfxManager';
@@ -36,7 +40,7 @@ interface WaveDefinition {
 const CAMPAIGN_WAVES: WaveDefinition[] = [
   {
     title: 'ACT I · 빗속의 추격',
-    subtitle: '[1/2/3] 무기 전환 · [V] 모노클 스캔 · [G] 광장의 황금 증거품 조사',
+    subtitle: '[1/2/3] 무기 전환 · [SHIFT+CTRL] 택티컬 슬라이드 · [V] 모노클 · [I] 무기 점검',
     spawns: ['marksman', 'duelist', 'marksman', 'duelist'],
   },
   {
@@ -122,6 +126,21 @@ export class GameEngine {
   private readonly maxFocus = 100;
   private bulletTimeActive = false;
 
+  // CoD Tactical Movement Suite (Tactical Sprint, Crouch, Tactical Slide + Slide-Cancel, Steady Breath!)
+  private eyeHeight = 1.72;
+  private isTacticalSprinting = false;
+  private crouchToggled = false;
+  private isCrouching = false;
+  private slideTimer = 0;
+  private readonly slideDuration = 0.56;
+  private slideCooldown = 0;
+  private slideDir = new THREE.Vector3();
+  private slideSprayAccum = 0;
+  private steadyBreathActive = false;
+  private prevFootstepSin = 0;
+  private barrelSmokeAccum = 0;
+  private crosshairSpread = 0.16;
+
   // Detective Monocle Scan & Clue Deduction Buffs
   private monocleActiveTimer = 0;
   private monocleCooldown = 0;
@@ -148,6 +167,15 @@ export class GameEngine {
   private stylePoints = 0;
   private nextDamageId = 1;
   private nextFeedId = 1;
+  private nextDamageArcId = 1;
+  private nextMedalId = 1;
+
+  // CoD Directional Damage Indicators & Multi-Kill Combat Medals
+  private damageIndicators: DamageIndicatorArc[] = [];
+  private multiKillCount = 0;
+  private multiKillWindowTimer = 0;
+  private activeMedal: CombatMedal | null = null;
+  private activeMedalTimer = 0;
 
   // Juice & first-person camera locomotion springs
   private hitstopTimer = 0;
@@ -163,7 +191,7 @@ export class GameEngine {
   private camBobPhase = 0;
   private recoilCamPitch = 0;
   private recoilCamRoll = 0;
-  private hitmarkerKind: 'none' | 'normal' | 'crit' | 'kill' = 'none';
+  private hitmarkerKind: 'none' | 'normal' | 'crit' | 'kill' | 'armor' = 'none';
   private hitmarkerTimer = 0;
   private announcement = '';
   private announcementSub = '';
@@ -309,6 +337,17 @@ export class GameEngine {
 
     this.playerPos.set(0, 1.72, 14.2);
     this.playerVel.set(0, 0, 0);
+    this.eyeHeight = 1.72;
+    this.isTacticalSprinting = false;
+    this.crouchToggled = false;
+    this.isCrouching = false;
+    this.slideTimer = 0;
+    this.slideCooldown = 0;
+    this.slideSprayAccum = 0;
+    this.steadyBreathActive = false;
+    this.prevFootstepSin = 0;
+    this.barrelSmokeAccum = 0;
+    this.crosshairSpread = 0.16;
     this.yaw = 0;
     this.pitch = 0;
     this.hp = this.maxHp;
@@ -332,6 +371,11 @@ export class GameEngine {
     this.waveTransitionTimer = 0;
     this.score = 0;
     this.stylePoints = 0;
+    this.damageIndicators = [];
+    this.multiKillCount = 0;
+    this.multiKillWindowTimer = 0;
+    this.activeMedal = null;
+    this.activeMedalTimer = 0;
     this.damageFlash = 0;
     this.parryFlash = 0;
     this.executeFlash = 0;
@@ -357,6 +401,9 @@ export class GameEngine {
     if (this.phase !== 'playing') return;
     this.keys.clear();
     this.weaponRig.aiming = false;
+    this.isTacticalSprinting = false;
+    this.steadyBreathActive = false;
+    this.slideTimer = 0;
     this.bulletTimeActive = false;
     this.audio.setBulletTime(false);
     if (document.pointerLockElement) {
@@ -688,6 +735,7 @@ export class GameEngine {
     this.recoilCamRoll += (res.hand === 'right' ? -1 : 1) * (res.fanning ? 0.022 : 0.014);
     this.yaw += (Math.random() - 0.5) * (res.fanning ? 0.014 : 0.004);
     this.shakeIntensity = Math.max(this.shakeIntensity, res.fanning ? 0.016 : 0.011);
+    this.crosshairSpread = Math.min(1, this.crosshairSpread + (res.fanning ? 0.34 : 0.24));
 
     const spreadX = (Math.random() - 0.5) * res.spread * 2;
     const spreadY = (Math.random() - 0.5) * res.spread * 2;
@@ -723,7 +771,8 @@ export class GameEngine {
         const isCrit = hitbox === 'head' || hitbox === 'core';
         const monocleBonus = enemy.monocleMarkTimer > 0 ? 1.25 : 1.0;
         const baseDmg = 34;
-        const armorMod = enemy.archetype === 'sentinel' && !isCrit && !res.overcharged ? 0.62 : 1.0;
+        const isArmorHit = enemy.archetype === 'sentinel' && !isCrit && !res.overcharged;
+        const armorMod = isArmorHit ? 0.62 : 1.0;
         const finalDmg =
           baseDmg *
           res.damageMultiplier *
@@ -739,6 +788,14 @@ export class GameEngine {
           this.getEnemyCallbacks(),
           hitbox ?? 'body',
         );
+        // Apply directional bullet impact knockback impulse!
+        const pushDir = this.raycaster.ray.direction.clone().setY(0);
+        if (pushDir.lengthSq() > 0.001) {
+          pushDir.normalize();
+          const kbStrength = enemy.archetype === 'boss' ? 1.8 : enemy.archetype === 'sentinel' ? 2.8 : isCrit ? 6.2 : 4.2;
+          enemy.knockbackVel.addScaledVector(pushDir, kbStrength * (res.overcharged ? 1.35 : 1.0));
+        }
+
         this.focus = Math.min(this.maxFocus, this.focus + (isCrit ? 9 : 4) * this.focusRegenMultiplier);
 
         if (isCrit) {
@@ -749,23 +806,27 @@ export class GameEngine {
           this.addStyle(45, 55);
         }
 
-        this.audio.playHitConfirm(isCrit || outcome.killed);
-        this.hitmarkerKind = outcome.killed ? 'kill' : isCrit ? 'crit' : 'normal';
-        this.hitmarkerTimer = outcome.killed ? 0.24 : 0.14;
+        const hitKind: 'normal' | 'crit' | 'kill' | 'armor' = outcome.killed
+          ? 'kill'
+          : isCrit
+            ? 'crit'
+            : isArmorHit
+              ? 'armor'
+              : 'normal';
+        this.audio.playHitConfirm(hitKind);
+        this.hitmarkerKind = hitKind;
+        this.hitmarkerTimer = outcome.killed ? 0.26 : isCrit ? 0.18 : 0.14;
 
-        this.vfx.spawnSparks(
-          enemyHit.point,
-          isCrit || res.overcharged ? 14 : 7,
-          res.overcharged ? 0x9be8ff : isCrit ? 0xffd66e : 0xffaa64,
-          7.5,
-          outcome.killed || res.overcharged,
-        );
+        this.vfx.spawnEnemyHitBurst(enemyHit.point, hitKind);
+        if (res.overcharged) {
+          this.vfx.spawnSparks(enemyHit.point, 10, 0x9be8ff, 8.2, true);
+        }
 
         this.emitDamageNumber(
           enemyHit.point,
           finalDmg,
           res.overcharged ? 'silver' : isCrit ? 'crit' : 'normal',
-          enemy.isMirage ? 'MIRAGE' : isCrit ? (hitbox === 'core' ? 'CORE' : 'CRIT') : undefined,
+          enemy.isMirage ? 'MIRAGE' : isArmorHit ? 'ARMOR' : isCrit ? (hitbox === 'core' ? 'CORE' : 'CRIT') : undefined,
         );
 
         if (outcome.newlyStaggered) {
@@ -779,8 +840,17 @@ export class GameEngine {
         }
       }
     } else if (worldHits.length > 0) {
-      endPoint.copy(worldHits[0].point);
-      this.vfx.spawnSparks(endPoint, 5, 0xffcc77, 4.5);
+      const wh = worldHits[0];
+      endPoint.copy(wh.point);
+      const worldNormal = new THREE.Vector3(0, 1, 0);
+      if (wh.face) {
+        const normalMat = new THREE.Matrix3().getNormalMatrix(wh.object.matrixWorld);
+        worldNormal.copy(wh.face.normal).applyMatrix3(normalMat).normalize();
+      } else {
+        worldNormal.copy(this.raycaster.ray.direction).negate();
+      }
+      const isWaterFloor = worldNormal.y > 0.72 && endPoint.y < 0.3;
+      this.vfx.spawnImpactDecal(endPoint, worldNormal, isWaterFloor, res.overcharged);
     } else {
       endPoint.copy(this.raycaster.ray.origin).addScaledVector(this.raycaster.ray.direction, 75);
     }
@@ -949,9 +1019,45 @@ export class GameEngine {
     this.showAnnouncement('SILVER EXECUTION', '체력 회복 · 모든 리볼버 은탄 자동 장전!', 1.7);
     this.pushFeed('EXECUTION', `${target.name} 고속 발도 처형`, 650, 'crimson');
 
+    this.awardMedal('SILVER EXECUTION', '고속 발도 처형', 'crimson');
+
     if (outcome.killed) {
-      this.onEnemyKilled(target, true);
+      this.onEnemyKilled(target, true, true);
     }
+  }
+
+  private awardMedal(title: string, subtitle: string, accent: CombatMedal['accent'] = 'gold'): void {
+    this.activeMedal = {
+      id: this.nextMedalId++,
+      title,
+      subtitle,
+      accent,
+    };
+    this.activeMedalTimer = 2.35;
+    this.audio.playMedalChime();
+  }
+
+  private tryStartTacticalSlide(): boolean {
+    if (!this.isGrounded || this.slideTimer > 0 || this.slideCooldown > 0) return false;
+    const horizSpd = Math.hypot(this.playerVel.x, this.playerVel.z);
+    if (!this.isTacticalSprinting && this.dashActiveTimer <= 0 && horizSpd < 6.8) return false;
+
+    const forward = new THREE.Vector3(-Math.sin(this.yaw), 0, -Math.cos(this.yaw));
+    const dir = new THREE.Vector3(this.playerVel.x, 0, this.playerVel.z);
+    if (dir.lengthSq() < 0.25) dir.copy(forward);
+    else dir.normalize();
+
+    this.slideDir.copy(dir);
+    this.slideTimer = this.slideDuration;
+    this.slideCooldown = 0.72;
+    this.slideSprayAccum = 0;
+    this.dashActiveTimer = 0;
+    this.weaponRig.aiming = false;
+    this.weaponRig.cancelInspect();
+    this.audio.playSlide();
+    this.vfx.spawnWaterSplash(new THREE.Vector3(this.playerPos.x, 0.04, this.playerPos.z), 1.2);
+    this.cameraLandVel -= 1.35;
+    return true;
   }
 
   private performQuickParry(): void {
@@ -965,6 +1071,8 @@ export class GameEngine {
 
     this.dashCharges--;
     this.dashActiveTimer = 0.18;
+    this.slideTimer = 0;
+    this.crouchToggled = false;
     this.audio.playDash();
 
     const forward = new THREE.Vector3(-Math.sin(this.yaw), 0, -Math.cos(this.yaw));
@@ -995,7 +1103,7 @@ export class GameEngine {
     }
   }
 
-  private onEnemyKilled(enemy: EnemyEntity, dramatic: boolean): void {
+  private onEnemyKilled(enemy: EnemyEntity, dramatic: boolean, fromExecution = false): void {
     if (enemy.isMirage) {
       const mPos = enemy.position.clone().add(new THREE.Vector3(0, 1.3, 0));
       this.vfx.spawnSparks(mPos, 24, 0x9be8ff, 9, true);
@@ -1006,6 +1114,29 @@ export class GameEngine {
     }
 
     this.telemetry.kills++;
+    this.multiKillCount = this.multiKillWindowTimer > 0 ? this.multiKillCount + 1 : 1;
+    this.multiKillWindowTimer = 4.0;
+
+    // CoD Multi-Kill & Stylish Tactical Medals!
+    if (this.multiKillCount >= 4) {
+      this.awardMedal('QUAD FEED', `연속 ${this.multiKillCount}명 처치 · 무자비한 숙청`, 'crimson');
+      this.addStyle(420, 500);
+    } else if (this.multiKillCount === 3) {
+      this.awardMedal('TRIPLE KILL', '트리플 킬 · 은빛 연쇄 사살', 'gold');
+      this.addStyle(260, 320);
+    } else if (this.multiKillCount === 2) {
+      this.awardMedal('DOUBLE KILL', '더블 킬 · 신속한 연속 제압', 'gold');
+      this.addStyle(150, 180);
+    } else if (!fromExecution) {
+      if (this.slideTimer > 0) {
+        this.awardMedal('SLIDE KILL', '택티컬 슬라이드 사격 처치', 'silver');
+        this.pushFeed('SLIDE KILL', `${enemy.name} 슬라이드 킬!`, 250, 'silver');
+        this.addStyle(190, 250);
+      } else if (dramatic) {
+        this.awardMedal('HEADSHOT', '정밀 급소 사살', 'gold');
+      }
+    }
+
     const deathPos = enemy.position.clone().add(new THREE.Vector3(0, 1.25, 0));
     this.vfx.spawnSparks(
       deathPos,
@@ -1073,7 +1204,7 @@ export class GameEngine {
           return;
         }
 
-        this.damagePlayer(damage);
+        this.damagePlayer(damage, enemy.position);
       },
       onShockwaveSlam: (pos: THREE.Vector3, radius: number, damage: number) => {
         this.vfx.spawnShockwaveRing(pos.clone().add(new THREE.Vector3(0, 0.14, 0)), 0x72d6ff, radius * 1.15, 0.42, true);
@@ -1085,7 +1216,7 @@ export class GameEngine {
             const sentinel = this.enemyManager.enemies.find((e) => e.alive && e.position.distanceTo(pos) < 1.2);
             if (sentinel) this.onSuccessfulParry(sentinel, pos.clone().add(new THREE.Vector3(0, 1.2, 0)), false);
           } else {
-            this.damagePlayer(damage);
+            this.damagePlayer(damage, pos);
           }
         }
       },
@@ -1104,6 +1235,10 @@ export class GameEngine {
       },
       onEnemyMuzzleVfx: (pos: THREE.Vector3, color: number) => {
         this.vfx.spawnMuzzleBurst(pos, color);
+      },
+      onEnemyDamageSpark: (pos: THREE.Vector3, color: number) => {
+        this.vfx.spawnSparks(pos, 5, color, 4.4, false);
+        this.vfx.spawnSmokePuff(pos, 1, 0.2, 0x384252);
       },
     };
   }
@@ -1127,20 +1262,43 @@ export class GameEngine {
       this.emitDamageNumber(vfxPos, 0, 'parry', 'PARRY BREAK');
       this.showAnnouncement('PERFECT PARRY!', '[E] 고속 발도 처형 찬스!', 1.5);
       this.pushFeed('PARRY BREAK', `${attacker.name} 돌진 반격`, 400, 'gold');
+      this.awardMedal('PARRY BREAK', '완벽한 검격 반격', 'gold');
     } else {
       this.emitDamageNumber(vfxPos, 0, 'parry', 'BULLET DEFLECT');
       this.showAnnouncement('BULLET DEFLECT!', '탄환을 완벽하게 튕겨냈습니다!', 1.2);
       this.pushFeed('DEFLECT', '적 탄환 반사!', 400, 'gold');
+      this.awardMedal('PARRY DEFLECT', '탄환 완전 반사', 'silver');
     }
   }
 
-  private damagePlayer(amount: number): void {
+  private damagePlayer(amount: number, sourcePos?: THREE.Vector3): void {
     if (this.phase !== 'playing' || this.executeLungeTimer > 0) return;
     this.hp = Math.max(0, this.hp - amount);
     this.damageFlash = 0.85;
     this.shakeIntensity = Math.max(this.shakeIntensity, 0.032);
     this.stylePoints = Math.max(0, this.stylePoints - 350);
     this.audio.playPlayerHurt();
+
+    // Compute CoD directional damage arc angle relative to player's facing direction!
+    if (sourcePos) {
+      const dx = sourcePos.x - this.playerPos.x;
+      const dz = sourcePos.z - this.playerPos.z;
+      const fwdX = -Math.sin(this.yaw);
+      const fwdZ = -Math.cos(this.yaw);
+      const rightX = Math.cos(this.yaw);
+      const rightZ = -Math.sin(this.yaw);
+      const forwardDot = dx * fwdX + dz * fwdZ;
+      const rightDot = dx * rightX + dz * rightZ;
+      const angleDeg = (Math.atan2(rightDot, forwardDot) * 180) / Math.PI;
+      this.damageIndicators.push({
+        id: this.nextDamageArcId++,
+        angleDeg,
+        alpha: 1.0,
+      });
+      if (this.damageIndicators.length > 5) {
+        this.damageIndicators.shift();
+      }
+    }
 
     if (this.hp <= 0) {
       this.bulletTimeActive = false;
@@ -1244,7 +1402,9 @@ export class GameEngine {
 
         if (distToPlayer < 0.72) {
           if (this.dashActiveTimer <= 0) {
-            this.damagePlayer(p.damage);
+            const owner = this.enemyManager.findById(p.ownerId);
+            const sourcePos = owner?.position ?? p.position.clone().sub(p.velocity);
+            this.damagePlayer(p.damage, sourcePos);
           }
           this.scene.remove(p.mesh);
           this.projectiles.splice(i, 1);
@@ -1277,7 +1437,7 @@ export class GameEngine {
               p.deflected ? 'parry' : 'silver',
               p.deflected ? 'COUNTER' : 'WAVE',
             );
-            this.audio.playHitConfirm(true);
+            this.audio.playHitConfirm(outcome.killed ? 'kill' : 'crit');
             this.hitmarkerKind = outcome.killed ? 'kill' : 'crit';
             this.hitmarkerTimer = 0.22;
             if (outcome.killed) this.onEnemyKilled(e, true);
@@ -1304,6 +1464,8 @@ export class GameEngine {
       return 1;
     }
 
+    if (this.slideCooldown > 0) this.slideCooldown = Math.max(0, this.slideCooldown - dt);
+
     if (this.dashCharges < this.maxDashCharges) {
       this.dashRechargeTimer += dt;
       if (this.dashRechargeTimer >= this.dashRechargeDuration) {
@@ -1319,7 +1481,8 @@ export class GameEngine {
     const wish = new THREE.Vector3();
 
     let strafeInput = 0;
-    if (this.keys.has('KeyW')) wish.add(forward);
+    const pressingForward = this.keys.has('KeyW');
+    if (pressingForward) wish.add(forward);
     if (this.keys.has('KeyS')) wish.sub(forward);
     if (this.keys.has('KeyD')) {
       wish.add(right);
@@ -1331,48 +1494,129 @@ export class GameEngine {
     }
     if (wish.lengthSq() > 0) wish.normalize();
 
+    const holdingShift = this.keys.has('ShiftLeft') || this.keys.has('ShiftRight');
+    const holdingCtrl = this.keys.has('ControlLeft') || this.keys.has('ControlRight');
+
+    // CoD ADS Steady Breath (Shift while ADS locks sight sway & adds focus zoom!)
+    const nextSteadyBreath = holdingShift && this.weaponRig.aiming && this.weaponRig.adsAmount > 0.55;
+    if (nextSteadyBreath && !this.steadyBreathActive) {
+      this.audio.playBreathSteady();
+    }
+    this.steadyBreathActive = nextSteadyBreath;
+
+    // CoD Tactical Slide state
+    const isSliding = this.slideTimer > 0;
+    if (isSliding) {
+      this.slideTimer = Math.max(0, this.slideTimer - dt);
+      const slideProgress = 1 - this.slideTimer / this.slideDuration;
+      const slideSpeed = THREE.MathUtils.lerp(16.2, 5.4, Math.pow(slideProgress, 1.35));
+      this.playerVel.x = this.slideDir.x * slideSpeed;
+      this.playerVel.z = this.slideDir.z * slideSpeed;
+
+      // Wet cobblestone boot-spray particles fanning out beside the sliding boots!
+      this.slideSprayAccum += dt;
+      if (this.slideSprayAccum >= 0.085) {
+        this.slideSprayAccum = 0;
+        this.vfx.spawnWaterSplash(
+          new THREE.Vector3(
+            this.playerPos.x - this.slideDir.x * 0.45 + right.x * 0.28,
+            0.04,
+            this.playerPos.z - this.slideDir.z * 0.45 + right.z * 0.28,
+          ),
+          0.52,
+        );
+      }
+    }
+
+    this.isCrouching = this.slideTimer <= 0 && (holdingCtrl || this.crouchToggled);
+    this.isTacticalSprinting =
+      holdingShift &&
+      pressingForward &&
+      this.isGrounded &&
+      this.slideTimer <= 0 &&
+      !this.isCrouching &&
+      !this.weaponRig.aiming &&
+      !this.weaponRig.reloading &&
+      !this.weaponRig.fanning;
+
     if (this.dashActiveTimer > 0) {
       this.dashActiveTimer = Math.max(0, this.dashActiveTimer - dt);
       this.playerVel.x = this.dashDir.x * 23.5;
       this.playerVel.z = this.dashDir.z * 23.5;
-    } else {
-      const moveSpeed =
+    } else if (this.slideTimer <= 0) {
+      const baseSpeed =
         this.weaponRig.adsAmount > 0.5
-          ? 5.6
+          ? 5.5
           : this.weaponRig.stance === 'sabre'
             ? 10.0
             : this.weaponRig.stance === 'dual'
               ? 9.4
               : 8.8;
+      const moveSpeed = this.isCrouching
+        ? baseSpeed * 0.58
+        : this.isTacticalSprinting
+          ? baseSpeed * 1.34
+          : baseSpeed;
       const accel = this.isGrounded ? 15 : 5;
       this.playerVel.x = THREE.MathUtils.lerp(this.playerVel.x, wish.x * moveSpeed, Math.min(1, dt * accel));
       this.playerVel.z = THREE.MathUtils.lerp(this.playerVel.z, wish.z * moveSpeed, Math.min(1, dt * accel));
     }
 
+    // Smooth eye height transitions (Standing 1.72m / Crouch 1.12m / Tactical Slide 0.94m)
+    const desiredEyeHeight = this.slideTimer > 0 ? 0.94 : this.isCrouching ? 1.12 : 1.72;
+    this.eyeHeight = THREE.MathUtils.lerp(this.eyeHeight, desiredEyeHeight, Math.min(1, dt * 14));
+
     const wasGrounded = this.isGrounded;
     if (this.keys.has('Space') && this.isGrounded) {
-      this.playerVel.y = 7.4;
+      if (this.slideTimer > 0) {
+        // CoD Slide-Cancel Hop! Instantly cancels slide with forward momentum burst!
+        this.slideTimer = 0;
+        this.crouchToggled = false;
+        this.isCrouching = false;
+        this.playerVel.x = this.slideDir.x * 12.2;
+        this.playerVel.z = this.slideDir.z * 12.2;
+        this.playerVel.y = 7.7;
+      } else {
+        this.crouchToggled = false;
+        this.playerVel.y = 7.4;
+      }
       this.isGrounded = false;
-      this.weaponRig.triggerLandImpulse(-0.025);
+      this.weaponRig.triggerLandImpulse(-0.028);
     }
-    const prevVelY = this.playerVel.y;
-    this.playerVel.y -= 21 * dt;
 
-    this.playerPos.addScaledVector(this.playerVel, dt);
-    if (this.playerPos.y <= 1.72) {
-      this.playerPos.y = 1.72;
+    const prevVelY = this.playerVel.y;
+    if (this.isGrounded) {
+      this.playerPos.x += this.playerVel.x * dt;
+      this.playerPos.z += this.playerVel.z * dt;
+      this.playerPos.y = this.eyeHeight;
       this.playerVel.y = 0;
-      this.isGrounded = true;
-      if (!wasGrounded && prevVelY < -3.0) {
-        const impact = Math.min(1, Math.abs(prevVelY) / 11);
-        this.cameraLandVel -= impact * 2.2;
-        this.weaponRig.triggerLandImpulse(0.048 * impact);
+    } else {
+      this.playerVel.y -= 21 * dt;
+      this.playerPos.addScaledVector(this.playerVel, dt);
+      if (this.playerPos.y <= this.eyeHeight) {
+        this.playerPos.y = this.eyeHeight;
+        this.playerVel.y = 0;
+        this.isGrounded = true;
+        if (!wasGrounded && prevVelY < -3.0) {
+          const impact = Math.min(1, Math.abs(prevVelY) / 11);
+          this.cameraLandVel -= impact * 2.2;
+          this.weaponRig.triggerLandImpulse(0.048 * impact);
+          this.audio.playFootstep(true, false);
+        }
       }
     }
 
-    // Feed strafe bank & air inertia into weapon rig and camera roll!
+    // Feed CoD Tactical Pose State, strafe bank, slide camera cant roll & air inertia into WeaponRig!
+    this.weaponRig.setTacticalState({
+      sprinting: this.isTacticalSprinting,
+      crouching: this.isCrouching,
+      sliding: this.slideTimer > 0,
+      steadyBreath: this.steadyBreathActive,
+    });
+
     const dashBank = this.dashActiveTimer > 0 ? this.dashDir.dot(right) * 2.4 : 0;
-    const targetRoll = -(strafeInput + dashBank) * 0.036 * (1 - this.weaponRig.adsAmount * 0.65);
+    const slideCant = this.slideTimer > 0 ? 0.165 : 0; // Authentic CoD ~9.5-deg tactical slide camera cant!
+    const targetRoll = -(strafeInput + dashBank) * 0.036 * (1 - this.weaponRig.adsAmount * 0.65) - slideCant;
     this.cameraRoll = THREE.MathUtils.lerp(this.cameraRoll, targetRoll, Math.min(1, dt * 11));
     this.weaponRig.setMovementMotion(strafeInput + dashBank * 0.5, this.playerVel.y);
 
@@ -1388,7 +1632,7 @@ export class GameEngine {
 
     this.plaza.resolveCircleCollision(this.playerPos, 0.55);
 
-    return Math.min(1, Math.hypot(this.playerVel.x, this.playerVel.z) / 8.8);
+    return Math.min(1.35, Math.hypot(this.playerVel.x, this.playerVel.z) / 8.8);
   }
 
   private loop = (now: number): void => {
@@ -1429,6 +1673,21 @@ export class GameEngine {
     this.recoilCamPitch = THREE.MathUtils.lerp(this.recoilCamPitch, 0, Math.min(1, rawDt * 13));
     this.recoilCamRoll = THREE.MathUtils.lerp(this.recoilCamRoll, 0, Math.min(1, rawDt * 14));
 
+    if (this.multiKillWindowTimer > 0) {
+      this.multiKillWindowTimer = Math.max(0, this.multiKillWindowTimer - rawDt);
+      if (this.multiKillWindowTimer === 0) this.multiKillCount = 0;
+    }
+    if (this.activeMedalTimer > 0) {
+      this.activeMedalTimer = Math.max(0, this.activeMedalTimer - rawDt);
+      if (this.activeMedalTimer === 0) this.activeMedal = null;
+    }
+    for (let i = this.damageIndicators.length - 1; i >= 0; i--) {
+      this.damageIndicators[i].alpha -= rawDt * 1.15;
+      if (this.damageIndicators[i].alpha <= 0) {
+        this.damageIndicators.splice(i, 1);
+      }
+    }
+
     if (this.phase === 'playing') {
       this.telemetry.elapsedSeconds += rawDt;
       this.audio.update(rawDt);
@@ -1463,18 +1722,43 @@ export class GameEngine {
         const playerDt = rawDt * playerTimeScale;
 
         const moveRatio = this.updatePlayerMovement(playerDt);
-        if (this.isGrounded && moveRatio > 0.08) {
-          this.camBobPhase += playerDt * (9.2 + moveRatio * 4.8);
+        const bobRate = this.isTacticalSprinting ? 1.32 : this.isCrouching ? 0.72 : 1.0;
+        if (this.isGrounded && moveRatio > 0.08 && this.slideTimer <= 0) {
+          this.camBobPhase += playerDt * (9.2 + moveRatio * 4.8) * bobRate;
+          const curSin = Math.sin(this.camBobPhase);
+          if (this.prevFootstepSin >= -0.82 && curSin < -0.82) {
+            this.audio.playFootstep(this.isTacticalSprinting, this.isCrouching);
+          }
+          this.prevFootstepSin = curSin;
         }
         const camBobY =
-          this.isGrounded && moveRatio > 0.08
-            ? Math.sin(this.camBobPhase) * 0.036 * moveRatio * (1 - this.weaponRig.adsAmount * 0.75)
+          this.isGrounded && moveRatio > 0.08 && this.slideTimer <= 0
+            ? Math.sin(this.camBobPhase) *
+              (this.isTacticalSprinting ? 0.048 : this.isCrouching ? 0.022 : 0.036) *
+              Math.min(1.2, moveRatio) *
+              (1 - this.weaponRig.adsAmount * 0.8)
             : 0;
+
+        // Dynamic CoD Crosshair Spread Bloom
+        const targetSpread = THREE.MathUtils.clamp(
+          (this.weaponRig.stance === 'dual' ? 0.28 : 0.14) +
+            moveRatio * 0.22 +
+            (this.isTacticalSprinting ? 0.26 : 0) +
+            (this.slideTimer > 0 ? 0.18 : 0) +
+            (!this.isGrounded ? 0.34 : 0) +
+            (this.weaponRig.fanning ? 0.35 : 0) -
+            (this.isCrouching ? 0.08 : 0),
+          0.06,
+          1.0,
+        ) * (1 - this.weaponRig.adsAmount * 0.92);
+        this.crosshairSpread = THREE.MathUtils.lerp(this.crosshairSpread, targetSpread, Math.min(1, rawDt * 12));
 
         const targetFov =
           this.settings.fov -
-          this.weaponRig.adsAmount * 22 +
-          (this.dashActiveTimer > 0 ? 9 : 0) -
+          this.weaponRig.adsAmount * (this.steadyBreathActive ? 27 : 22) +
+          (this.dashActiveTimer > 0 ? 9 : 0) +
+          (this.slideTimer > 0 ? 7.5 : 0) +
+          (this.isTacticalSprinting ? 6.5 : 0) -
           (this.bulletTimeActive ? 5 : 0);
         this.camera.fov = THREE.MathUtils.lerp(this.camera.fov, targetFov, Math.min(1, rawDt * 14));
         this.camera.updateProjectionMatrix();
@@ -1499,12 +1783,26 @@ export class GameEngine {
           (ejectPos) => {
             const rightDir = new THREE.Vector3(Math.cos(this.yaw), 0, -Math.sin(this.yaw));
             this.vfx.spawnSpentCasings(ejectPos, rightDir, Math.max(1, this.weaponRig.maxAmmo - this.weaponRig.ammo));
-            this.audio.playCylinderSpin(4);
           },
           () => {
             this.audio.playActiveReloadChime(false);
           },
+          (stage) => {
+            this.audio.playReloadFoley(stage);
+          },
+          () => {
+            this.audio.playCylinderSpin(5);
+          },
         );
+
+        // Emit delicate rising hot-barrel heat smoke wisps right after gunfire!
+        if (this.weaponRig.barrelHeat > 0.28 && this.weaponRig.stance !== 'sabre' && this.weaponRig.adsAmount < 0.6) {
+          this.barrelSmokeAccum += rawDt;
+          if (this.barrelSmokeAccum >= 0.16) {
+            this.barrelSmokeAccum = 0;
+            this.vfx.spawnBarrelHeatWisp(this.weaponRig.getActiveMuzzleWorldPos());
+          }
+        }
 
         this.enemyManager.update(worldDt, this.playerPos, this.getEnemyCallbacks());
         this.updateProjectiles(worldDt);
@@ -1569,6 +1867,59 @@ export class GameEngine {
     const style = this.computeStyleRank();
     const bossArch: 'huntsman' | 'boss' = boss?.archetype === 'huntsman' ? 'huntsman' : 'boss';
 
+    // CoD Compass Heading (0=N/-Z, 90=E/+X, 180=S/+Z, 270=W/-X) & Radar Blips
+    const playerHeadingDeg = (((-this.yaw * 180) / Math.PI) % 360 + 360) % 360;
+    const compassMarkers: CompassMarker[] = [];
+    const radarBlips: RadarBlip[] = [];
+
+    if (this.phase === 'playing') {
+      const radarRange = 28;
+      const fwdX = -Math.sin(this.yaw);
+      const fwdZ = -Math.cos(this.yaw);
+      const rightX = Math.cos(this.yaw);
+      const rightZ = -Math.sin(this.yaw);
+
+      const pushRadar = (wx: number, wz: number, kind: RadarBlip['kind'], alert?: boolean) => {
+        const dx = wx - this.playerPos.x;
+        const dz = wz - this.playerPos.z;
+        const localRight = dx * rightX + dz * rightZ;
+        const localFwd = dx * fwdX + dz * fwdZ;
+        let rx = localRight / radarRange;
+        let rz = -localFwd / radarRange; // -1 = top (forward) on radar!
+        const len = Math.hypot(rx, rz);
+        if (len > 0.94) {
+          rx = (rx / len) * 0.94;
+          rz = (rz / len) * 0.94;
+        }
+        radarBlips.push({ relX: rx, relZ: rz, kind, alert });
+      };
+
+      for (const e of this.enemyManager.enemies) {
+        if (!e.alive || e.isMirage) continue;
+        const dx = e.position.x - this.playerPos.x;
+        const dz = e.position.z - this.playerPos.z;
+        const bearingDeg = ((Math.atan2(dx, -dz) * 180) / Math.PI + 360) % 360;
+        const isBoss = e.archetype === 'boss' || e.archetype === 'huntsman';
+        const isAlert = e.telegraphTimer > 0 || e.recoilTimer > 0;
+        compassMarkers.push({ bearingDeg, kind: isBoss ? 'boss' : 'enemy', alert: isAlert });
+        pushRadar(e.position.x, e.position.z, isBoss ? 'boss' : 'enemy', isAlert);
+      }
+
+      for (const node of this.plaza.clueNodes) {
+        if (node.clue.discovered) continue;
+        const dx = node.clue.position.x - this.playerPos.x;
+        const dz = node.clue.position.z - this.playerPos.z;
+        const bearingDeg = ((Math.atan2(dx, -dz) * 180) / Math.PI + 360) % 360;
+        compassMarkers.push({ bearingDeg, kind: 'clue' });
+        pushRadar(node.clue.position.x, node.clue.position.z, 'clue');
+      }
+
+      for (const b of this.plaza.barrels) {
+        if (!b.active) continue;
+        pushRadar(b.position.x, b.position.z, 'barrel');
+      }
+    }
+
     const snapshot: HudSnapshot = {
       phase: this.phase,
       mode: this.mode,
@@ -1598,6 +1949,18 @@ export class GameEngine {
       parryCooldownRatio: this.weaponRig.getParryCooldownRatio(),
       fanning: this.weaponRig.fanning,
       sabreComboStep: this.weaponRig.sabreComboStep,
+      sprinting: this.isTacticalSprinting,
+      crouching: this.isCrouching,
+      sliding: this.slideTimer > 0,
+      steadyBreath: this.steadyBreathActive,
+      inspecting: this.weaponRig.inspecting,
+      crosshairSpread: this.crosshairSpread,
+      playerHeadingDeg,
+      compassMarkers,
+      radarBlips,
+      damageIndicators: this.damageIndicators.map((d) => ({ ...d })),
+      activeMedal: this.activeMedal ? { ...this.activeMedal } : null,
+      activeMedalTimer: this.activeMedalTimer,
       canExecuteTarget: execTarget !== null,
       executeTargetName: execTarget ? execTarget.name : '',
       nearbyClueTitle: nearbyClue ? nearbyClue.clue.title : '',
@@ -1733,8 +2096,7 @@ export class GameEngine {
     if (this.phase !== 'playing') return;
     if (Math.abs(e.deltaY) > 6) {
       this.weaponRig.cycleStance(e.deltaY > 0 ? 1 : -1);
-      if (this.weaponRig.stance === 'sabre') this.audio.playSabreSlash(false);
-      else this.audio.playCylinderSpin(3);
+      this.audio.playWeaponDraw(this.weaponRig.stance);
     }
   };
 
@@ -1758,9 +2120,10 @@ export class GameEngine {
       case 'KeyR': {
         const res = this.weaponRig.triggerReload();
         if (res === 'started') {
-          this.audio.playCylinderSpin(5);
+          this.audio.playReloadFoley('open');
         } else if (res === 'perfect') {
           this.telemetry.perfectReloads++;
+          this.audio.playReloadFoley('close');
           this.audio.playActiveReloadChime(true);
           this.addStyle(220, 200);
           this.showAnnouncement(
@@ -1797,25 +2160,41 @@ export class GameEngine {
       case 'KeyC':
         this.toggleBulletTime();
         break;
+      case 'ControlLeft':
+      case 'ControlRight':
+        e.preventDefault();
+        this.tryStartTacticalSlide();
+        break;
+      case 'KeyX':
+      case 'KeyZ':
+        if (!this.tryStartTacticalSlide()) {
+          this.crouchToggled = !this.crouchToggled;
+        }
+        break;
       case 'ShiftLeft':
       case 'ShiftRight':
-        this.performDash();
+        // In ADS, Shift holds Steady Breath without wasting a Silver Step dash!
+        if (!this.weaponRig.aiming && this.weaponRig.adsAmount < 0.55) {
+          this.performDash();
+        }
         break;
       case 'Digit1':
         this.weaponRig.setStance('revolver');
-        this.audio.playCylinderSpin(2);
+        this.audio.playWeaponDraw('revolver');
         break;
       case 'Digit2':
         this.weaponRig.setStance('dual');
-        this.audio.playCylinderSpin(4);
+        this.audio.playWeaponDraw('dual');
         break;
       case 'Digit3':
         this.weaponRig.setStance('sabre');
-        this.audio.playSabreSlash(false);
+        this.audio.playWeaponDraw('sabre');
         break;
+      case 'KeyI':
       case 'KeyT':
-        this.weaponRig.triggerFlourish();
-        this.audio.playCylinderSpin(6);
+        if (this.weaponRig.triggerInspect()) {
+          this.audio.playWeaponDraw(this.weaponRig.stance);
+        }
         break;
       case 'KeyP':
       case 'Escape':

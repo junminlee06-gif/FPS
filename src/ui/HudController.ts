@@ -34,7 +34,12 @@ export class HudController {
   private readonly combatFeedEl = document.getElementById('combat-feed') as HTMLElement;
   private readonly enemyBarNodes = new Map<number, HTMLElement>();
 
-  // Top-left act & clue panel
+  // Top-left astrolabe radar, compass & act/clue panel
+  private readonly radarCanvas = document.getElementById('hud-radar-canvas') as HTMLCanvasElement;
+  private readonly radarCtx = this.radarCanvas.getContext('2d')!;
+  private readonly compassCanvas = document.getElementById('hud-compass-canvas') as HTMLCanvasElement;
+  private readonly compassCtx = this.compassCanvas.getContext('2d')!;
+  private readonly headingDegEl = document.getElementById('hud-heading-deg') as HTMLElement;
   private readonly waveCounterEl = document.getElementById('hud-wave-counter') as HTMLElement;
   private readonly fpsEl = document.getElementById('hud-fps') as HTMLElement;
   private readonly waveTitleEl = document.getElementById('hud-wave-title') as HTMLElement;
@@ -63,9 +68,16 @@ export class HudController {
   private readonly styleFillEl = document.getElementById('hud-style-fill') as HTMLElement;
   private readonly scoreEl = document.getElementById('hud-score') as HTMLElement;
 
-  // Center reticle & prompts
+  // Center reticle, directional damage arcs, medal & prompts
+  private readonly damageArcLayer = document.getElementById('damage-arc-layer') as HTMLElement;
+  private readonly damageArcNodes = new Map<number, HTMLElement>();
   private readonly crosshairEl = document.getElementById('crosshair') as HTMLElement;
   private readonly hitmarkerEl = document.getElementById('hitmarker') as HTMLElement;
+  private readonly adsBreathHintEl = document.getElementById('ads-breath-hint') as HTMLElement;
+  private readonly adsBreathTextEl = document.getElementById('ads-breath-text') as HTMLElement;
+  private readonly medalEl = document.getElementById('hud-medal') as HTMLElement;
+  private readonly medalTitleEl = document.getElementById('medal-title') as HTMLElement;
+  private readonly medalSubEl = document.getElementById('medal-sub') as HTMLElement;
   private readonly reloadBarEl = document.getElementById('active-reload-bar') as HTMLElement;
   private readonly reloadCursorEl = document.getElementById('reload-cursor') as HTMLElement;
   private readonly executePromptEl = document.getElementById('execute-prompt') as HTMLElement;
@@ -78,6 +90,7 @@ export class HudController {
 
   // Bottom-left status
   private readonly bulletBadgeEl = document.getElementById('hud-bullet-badge') as HTMLElement;
+  private readonly posturePillEl = document.getElementById('hud-posture-pill') as HTMLElement;
   private readonly hpTextEl = document.getElementById('hud-hp-text') as HTMLElement;
   private readonly hpFillEl = document.getElementById('hud-hp-fill') as HTMLElement;
   private readonly focusTextEl = document.getElementById('hud-focus-text') as HTMLElement;
@@ -111,6 +124,7 @@ export class HudController {
 
   private lastSnapshot: HudSnapshot | null = null;
   private lastBuffSignature = '';
+  private lastMedalId = 0;
   private currentMode: GameMode = 'campaign';
   private currentPhase: GamePhase = 'title';
   private reopenPauseAfterSubmodal = false;
@@ -422,15 +436,45 @@ export class HudController {
     this.styleFillEl.style.setProperty('--style-prog', `${snap.styleRankProgress * 100}%`);
     this.scoreEl.textContent = snap.score.toLocaleString();
 
-    // Crosshair & hitmarker
-    const gapPx = snap.fanning ? 12 : snap.stance === 'dual' ? 8 : Math.round((1 - snap.adsAmount) * 5);
+    // Dynamic CoD Blooming Crosshair & 4-State Hitmarker (fades clean to 0 in full ADS for 3D iron sights!)
+    const gapPx = Math.round(3 + snap.crosshairSpread * 22);
     this.crosshairEl.style.setProperty('--ch-gap', `${gapPx}px`);
-    this.crosshairEl.style.setProperty('--ch-opacity', snap.adsAmount > 0.72 ? '0.42' : '0.92');
+    const chOpacity =
+      snap.adsAmount > 0.68
+        ? Math.max(0, 1 - (snap.adsAmount - 0.68) / 0.24) * 0.6
+        : snap.sprinting
+          ? 0.56
+          : 0.92;
+    this.crosshairEl.style.setProperty('--ch-opacity', chOpacity.toFixed(2));
     this.crosshairEl.style.setProperty(
       '--ch-color',
       snap.parryActive ? '#ffe280' : snap.overchargedRounds > 0 ? '#98eeff' : '#fff4d6',
     );
     this.hitmarkerEl.dataset.kind = snap.hitmarkerKind;
+
+    // ADS Steady Breath prompt
+    const showBreathHint = snap.adsAmount > 0.72 && !snap.reloading;
+    this.adsBreathHintEl.hidden = !showBreathHint;
+    if (showBreathHint) {
+      this.adsBreathHintEl.dataset.steady = snap.steadyBreath ? 'true' : 'false';
+      this.adsBreathTextEl.textContent = snap.steadyBreath ? '호흡 고정 완료 · STEADY LOCKED' : '호흡 고정 (STEADY AIM)';
+    }
+
+    // CoD Combat Medal Banner
+    const showMedal = snap.activeMedal !== null && snap.activeMedalTimer > 0;
+    this.medalEl.hidden = !showMedal;
+    if (showMedal && snap.activeMedal) {
+      if (snap.activeMedal.id !== this.lastMedalId) {
+        this.lastMedalId = snap.activeMedal.id;
+        this.medalEl.dataset.accent = snap.activeMedal.accent;
+        this.medalTitleEl.textContent = snap.activeMedal.title;
+        this.medalSubEl.textContent = snap.activeMedal.subtitle;
+        // Re-trigger pop-in animation smoothly on consecutive medals
+        this.medalEl.style.animation = 'none';
+        void this.medalEl.offsetWidth;
+        this.medalEl.style.animation = '';
+      }
+    }
 
     // Active Reload bar
     this.reloadBarEl.hidden = !snap.reloading;
@@ -456,9 +500,34 @@ export class HudController {
       this.announcementSubEl.textContent = snap.announcementSub;
     }
 
-    // Bottom-left status
+    // Bottom-left status & live CoD posture pill
     this.bulletBadgeEl.hidden = !snap.bulletTimeActive && !snap.monocleScanActive;
     this.bulletBadgeEl.textContent = snap.bulletTimeActive ? 'RESONANCE' : 'MONOCLE';
+
+    let postureText = '';
+    let postureKind: 'silver' | 'gold' = 'silver';
+    if (snap.sliding) {
+      postureText = 'SLIDE · TAC';
+      postureKind = 'gold';
+    } else if (snap.steadyBreath) {
+      postureText = 'STEADY AIM';
+      postureKind = 'silver';
+    } else if (snap.sprinting) {
+      postureText = 'TAC-SPRINT';
+      postureKind = 'silver';
+    } else if (snap.crouching) {
+      postureText = 'CROUCH';
+      postureKind = 'gold';
+    } else if (snap.inspecting) {
+      postureText = 'INSPECT';
+      postureKind = 'gold';
+    }
+    this.posturePillEl.hidden = postureText.length === 0;
+    if (postureText) {
+      this.posturePillEl.textContent = postureText;
+      this.posturePillEl.dataset.kind = postureKind;
+    }
+
     this.hpTextEl.textContent = `${snap.hp} / ${snap.maxHp}`;
     this.hpFillEl.style.setProperty('--hp-pct', `${(snap.hp / snap.maxHp) * 100}%`);
     this.focusTextEl.textContent = `${snap.focus}%`;
@@ -491,7 +560,7 @@ export class HudController {
       this.stanceTagEl.textContent = snap.overchargedRounds > 0 ? 'SILVERIUM OVERCHARGE' : 'REVOLVER MAIN';
       this.weaponNameEl.textContent = 'ARGENTUM VI';
       this.hintLmbEl.textContent = '정밀 사격';
-      this.hintRmbEl.textContent = '정밀 조준 (ADS)';
+      this.hintRmbEl.textContent = '3D 정조준';
       this.hintQEl.textContent = '패닝 속사';
     }
 
@@ -511,7 +580,198 @@ export class HudController {
       }
     }
 
+    this.renderCompass(snap);
+    this.renderRadar(snap);
+    this.syncDamageArcs(snap);
     this.syncEnemyBars(snap);
+  }
+
+  private renderCompass(snap: HudSnapshot): void {
+    const ctx = this.compassCtx;
+    const w = this.compassCanvas.width;
+    const h = this.compassCanvas.height;
+    ctx.clearRect(0, 0, w, h);
+
+    const heading = snap.playerHeadingDeg;
+    const cardinals = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
+    const cardIdx = Math.round(heading / 45) % 8;
+    const degInt = Math.round(heading) % 360;
+    this.headingDegEl.textContent = `${String(degInt).padStart(3, '0')}° ${cardinals[cardIdx]}`;
+
+    const pxPerDeg = w / 150; // 150-deg panoramic compass window
+    const centerX = w * 0.5;
+    const startDeg = Math.floor((heading - 80) / 5) * 5;
+    const endDeg = Math.ceil((heading + 80) / 5) * 5;
+
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+
+    for (let d = startDeg; d <= endDeg; d += 5) {
+      const x = centerX + (d - heading) * pxPerDeg;
+      if (x < 8 || x > w - 8) continue;
+      const norm = ((d % 360) + 360) % 360;
+      const isCardinal = norm % 45 === 0;
+      const isMajor = norm % 15 === 0;
+
+      ctx.strokeStyle = isCardinal ? 'rgba(242, 212, 145, 0.92)' : isMajor ? 'rgba(220, 231, 245, 0.55)' : 'rgba(220, 231, 245, 0.24)';
+      ctx.lineWidth = isCardinal ? 2.4 : 1.4;
+      ctx.beginPath();
+      ctx.moveTo(x, h - 4);
+      ctx.lineTo(x, h - (isCardinal ? 18 : isMajor ? 13 : 9));
+      ctx.stroke();
+
+      if (isCardinal) {
+        const label = cardinals[Math.round(norm / 45) % 8];
+        ctx.font = norm % 90 === 0 ? '900 22px Cinzel, Georgia, serif' : '700 17px Cinzel, Georgia, serif';
+        ctx.fillStyle = norm === 0 ? '#8be2ff' : '#f2d491';
+        ctx.fillText(label, x, 26);
+      } else if (isMajor) {
+        ctx.font = '600 14px Cinzel, Georgia, serif';
+        ctx.fillStyle = 'rgba(206, 218, 235, 0.65)';
+        ctx.fillText(String(norm), x, 27);
+      }
+    }
+
+    // Live Enemy, Boss & Gold Clue markers pinned on the CoD compass tape!
+    for (const m of snap.compassMarkers) {
+      let diff = ((m.bearingDeg - heading + 540) % 360) - 180;
+      if (Math.abs(diff) > 74) continue;
+      const x = centerX + diff * pxPerDeg;
+      const y = m.kind === 'clue' ? 12 : 47;
+      ctx.save();
+      ctx.translate(x, y);
+      ctx.rotate(Math.PI / 4);
+      const sz = m.kind === 'boss' ? 8 : m.alert ? 6.8 : 5.2;
+      ctx.fillStyle =
+        m.kind === 'clue' ? '#ffd978' : m.kind === 'boss' ? '#ff4668' : m.alert ? '#ff647c' : '#d63e52';
+      ctx.fillRect(-sz * 0.5, -sz * 0.5, sz, sz);
+      if (m.alert || m.kind === 'boss') {
+        ctx.strokeStyle = '#fff2d2';
+        ctx.lineWidth = 1.6;
+        ctx.strokeRect(-sz * 0.5 - 2, -sz * 0.5 - 2, sz + 4, sz + 4);
+      }
+      ctx.restore();
+    }
+  }
+
+  private renderRadar(snap: HudSnapshot): void {
+    const ctx = this.radarCtx;
+    const w = this.radarCanvas.width;
+    const h = this.radarCanvas.height;
+    const cx = w * 0.5;
+    const cy = h * 0.5;
+    const r = w * 0.46;
+
+    ctx.clearRect(0, 0, w, h);
+
+    // Subtle Art Nouveau astrolabe concentric rings & cross axes
+    ctx.strokeStyle = 'rgba(207, 167, 93, 0.24)';
+    ctx.lineWidth = 1.6;
+    for (const frac of [0.35, 0.68, 0.98]) {
+      ctx.beginPath();
+      ctx.arc(cx, cy, r * frac, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+
+    ctx.strokeStyle = 'rgba(207, 167, 93, 0.14)';
+    ctx.beginPath();
+    ctx.moveTo(cx - r, cy);
+    ctx.lineTo(cx + r, cy);
+    ctx.moveTo(cx, cy - r);
+    ctx.lineTo(cx, cy + r);
+    ctx.stroke();
+
+    // Translucent Silverium forward player FOV vision cone!
+    const fovCone = ctx.createRadialGradient(cx, cy, 4, cx, cy, r * 0.96);
+    fovCone.addColorStop(0, 'rgba(139, 226, 255, 0.24)');
+    fovCone.addColorStop(1, 'rgba(139, 226, 255, 0.02)');
+    ctx.fillStyle = fovCone;
+    ctx.beginPath();
+    ctx.moveTo(cx, cy);
+    ctx.arc(cx, cy, r * 0.96, -Math.PI * 0.5 - 0.58, -Math.PI * 0.5 + 0.58);
+    ctx.closePath();
+    ctx.fill();
+
+    // Render radar blips (Barrels, Gold Clues, Enemies, Bosses)
+    const pulse = 0.5 + 0.5 * Math.sin(performance.now() * 0.014);
+    for (const blip of snap.radarBlips) {
+      const bx = cx + blip.relX * r;
+      const by = cy + blip.relZ * r;
+
+      if (blip.kind === 'barrel') {
+        ctx.fillStyle = 'rgba(116, 224, 255, 0.85)';
+        ctx.beginPath();
+        ctx.arc(bx, by, 3.6, 0, Math.PI * 2);
+        ctx.fill();
+      } else if (blip.kind === 'clue') {
+        ctx.save();
+        ctx.translate(bx, by);
+        ctx.rotate(Math.PI / 4);
+        ctx.fillStyle = '#ffe082';
+        ctx.fillRect(-4.5, -4.5, 9, 9);
+        ctx.restore();
+      } else if (blip.kind === 'boss') {
+        ctx.strokeStyle = `rgba(255, 92, 122, ${(0.45 + pulse * 0.5).toFixed(2)})`;
+        ctx.lineWidth = 2.4;
+        ctx.beginPath();
+        ctx.arc(bx, by, 10 + pulse * 4, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.fillStyle = '#ff4468';
+        ctx.beginPath();
+        ctx.arc(bx, by, 6.8, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = '#fff2ce';
+        ctx.lineWidth = 1.6;
+        ctx.stroke();
+      } else {
+        if (blip.alert) {
+          ctx.strokeStyle = `rgba(255, 110, 130, ${(0.4 + pulse * 0.55).toFixed(2)})`;
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.arc(bx, by, 7.5 + pulse * 3, 0, Math.PI * 2);
+          ctx.stroke();
+        }
+        ctx.fillStyle = blip.alert ? '#ff5c74' : '#e03e56';
+        ctx.beginPath();
+        ctx.arc(bx, by, 4.8, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    // Center antique-gold Detective Arrowhead pointing North/Forward
+    ctx.fillStyle = '#f2d491';
+    ctx.strokeStyle = '#090d16';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(cx, cy - 9.5);
+    ctx.lineTo(cx + 6.5, cy + 6.5);
+    ctx.lineTo(cx, cy + 2.8);
+    ctx.lineTo(cx - 6.5, cy + 6.5);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+  }
+
+  private syncDamageArcs(snap: HudSnapshot): void {
+    const activeIds = new Set<number>();
+    for (const arc of snap.damageIndicators) {
+      activeIds.add(arc.id);
+      let el = this.damageArcNodes.get(arc.id);
+      if (!el) {
+        el = document.createElement('div');
+        el.className = 'damage-arc';
+        this.damageArcLayer.appendChild(el);
+        this.damageArcNodes.set(arc.id, el);
+      }
+      el.style.rotate = `${arc.angleDeg.toFixed(1)}deg`;
+      el.style.opacity = Math.max(0, Math.min(1, arc.alpha)).toFixed(3);
+    }
+    for (const [id, el] of this.damageArcNodes) {
+      if (!activeIds.has(id)) {
+        el.remove();
+        this.damageArcNodes.delete(id);
+      }
+    }
   }
 
   private clearWorldBars(): void {
@@ -519,6 +779,10 @@ export class HudController {
       node.remove();
     }
     this.enemyBarNodes.clear();
+    for (const el of this.damageArcNodes.values()) {
+      el.remove();
+    }
+    this.damageArcNodes.clear();
   }
 
   private syncEnemyBars(snap: HudSnapshot): void {

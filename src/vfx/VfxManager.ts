@@ -45,6 +45,65 @@ interface SlashArcEffect {
   spinSpeed: number;
 }
 
+interface BulletDecalEffect {
+  mesh: THREE.Mesh;
+  mat: THREE.MeshBasicMaterial;
+  emberMesh: THREE.Mesh;
+  emberMat: THREE.MeshBasicMaterial;
+  life: number;
+  maxLife: number;
+  emberLife: number;
+}
+
+function createBulletHoleTexture(): THREE.CanvasTexture {
+  const size = 128;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+  const cx = size / 2;
+
+  ctx.clearRect(0, 0, size, size);
+
+  // Outer gunpowder soot & fractured granite halo
+  const soot = ctx.createRadialGradient(cx, cx, 6, cx, cx, cx * 0.9);
+  soot.addColorStop(0, 'rgba(10, 12, 16, 0.96)');
+  soot.addColorStop(0.24, 'rgba(18, 22, 28, 0.88)');
+  soot.addColorStop(0.5, 'rgba(34, 38, 46, 0.45)');
+  soot.addColorStop(1, 'rgba(16, 20, 26, 0)');
+  ctx.fillStyle = soot;
+  ctx.fillRect(0, 0, size, size);
+
+  // Radial fracture cracks in stone
+  ctx.save();
+  ctx.translate(cx, cx);
+  ctx.strokeStyle = 'rgba(12, 14, 18, 0.72)';
+  for (let i = 0; i < 9; i++) {
+    const a = (i / 9) * Math.PI * 2 + (i % 2) * 0.25;
+    const len = 24 + (i % 3) * 14;
+    ctx.lineWidth = i % 2 === 0 ? 2.1 : 1.3;
+    ctx.beginPath();
+    ctx.moveTo(Math.cos(a) * 8, Math.sin(a) * 8);
+    ctx.lineTo(Math.cos(a + 0.08) * (len * 0.55), Math.sin(a + 0.08) * (len * 0.55));
+    ctx.lineTo(Math.cos(a - 0.05) * len, Math.sin(a - 0.05) * len);
+    ctx.stroke();
+  }
+  ctx.restore();
+
+  // Deep pitch-black bullet core crater + subtle chipped bright rim
+  ctx.beginPath();
+  ctx.arc(cx, cx, 13, 0, Math.PI * 2);
+  ctx.fillStyle = 'rgba(4, 5, 8, 0.98)';
+  ctx.fill();
+  ctx.lineWidth = 2;
+  ctx.strokeStyle = 'rgba(155, 168, 186, 0.35)';
+  ctx.stroke();
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
 function createSoftSmokeTexture(): THREE.CanvasTexture {
   const size = 128;
   const canvas = document.createElement('canvas');
@@ -118,13 +177,20 @@ export class VfxManager {
   private smokeSprites: SmokeSprite[] = [];
   private rings: ShockwaveRing[] = [];
   private slashArcs: SlashArcEffect[] = [];
+  private decals: BulletDecalEffect[] = [];
+  private readonly maxDecals = 48;
   private flashLight: THREE.PointLight;
   private flashTimer = 0;
 
   private readonly sparkGeo = new THREE.BoxGeometry(0.024, 0.024, 0.28);
+  private readonly rubbleGeo = new THREE.DodecahedronGeometry(0.036, 0);
+  private readonly dropletGeo = new THREE.BoxGeometry(0.0045, 0.0045, 0.072);
   private readonly petalGeo = new THREE.OctahedronGeometry(0.082, 0);
   private readonly casingGeo = new THREE.CylinderGeometry(0.016, 0.016, 0.064, 8);
+  private readonly decalGeo = new THREE.PlaneGeometry(0.22, 0.22);
+  private readonly emberGeo = new THREE.PlaneGeometry(0.09, 0.09);
   private readonly smokeTex = createSoftSmokeTexture();
+  private readonly bulletHoleTex = createBulletHoleTexture();
   private readonly tempLookTarget = new THREE.Vector3();
 
   constructor(private readonly scene: THREE.Scene) {
@@ -184,6 +250,208 @@ export class VfxManager {
     this.spawnSparks(pos, 5, color, 6.2, false);
   }
 
+  /**
+   * Delicate rising hot-barrel heat smoke wisp after gunfire!
+   */
+  public spawnBarrelHeatWisp(pos: THREE.Vector3): void {
+    const mat = new THREE.SpriteMaterial({
+      map: this.smokeTex,
+      color: 0xd0e2f4,
+      transparent: true,
+      opacity: 0.16,
+      depthWrite: false,
+    });
+    const sprite = new THREE.Sprite(mat);
+    sprite.position.copy(pos);
+    const s0 = 0.055 + Math.random() * 0.03;
+    sprite.scale.setScalar(s0);
+    mat.rotation = Math.random() * Math.PI * 2;
+    this.scene.add(sprite);
+
+    this.smokeSprites.push({
+      sprite,
+      vel: new THREE.Vector3((Math.random() - 0.5) * 0.18, 0.58 + Math.random() * 0.35, (Math.random() - 0.5) * 0.18),
+      life: 0.62,
+      maxLife: 0.62,
+      startScale: s0,
+      endScale: s0 * 3.8,
+      maxOpacity: 0.18,
+      rotSpeed: (Math.random() - 0.5) * 2.2,
+    });
+  }
+
+  /**
+   * Persistent CoD bullet-hole scorch decal + surface-specific stone rubble or wet cobblestone water splash!
+   */
+  public spawnImpactDecal(
+    point: THREE.Vector3,
+    normal: THREE.Vector3,
+    isWaterFloor = false,
+    overcharged = false,
+  ): void {
+    const n = normal.clone().normalize();
+    const hitWater = isWaterFloor || (n.y > 0.72 && point.y < 0.28);
+
+    // 1. Place pooled scorch crater decal oriented flat along surface normal
+    if (this.decals.length >= this.maxDecals) {
+      const oldest = this.decals.shift()!;
+      this.scene.remove(oldest.mesh);
+      this.scene.remove(oldest.emberMesh);
+      oldest.mat.dispose();
+      oldest.emberMat.dispose();
+    }
+
+    const mat = new THREE.MeshBasicMaterial({
+      map: this.bulletHoleTex,
+      transparent: true,
+      opacity: hitWater ? 0.62 : 0.94,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+    });
+    const mesh = new THREE.Mesh(this.decalGeo, mat);
+    mesh.position.copy(point).addScaledVector(n, 0.016);
+    this.tempLookTarget.copy(mesh.position).add(n);
+    mesh.lookAt(this.tempLookTarget);
+    mesh.rotateZ(Math.random() * Math.PI * 2);
+    const sz = (overcharged ? 1.32 : 0.88 + Math.random() * 0.34) * (hitWater ? 0.85 : 1);
+    mesh.scale.setScalar(sz);
+    this.scene.add(mesh);
+
+    // Brief cooling hot ember center inside the bullet crater
+    const emberMat = new THREE.MeshBasicMaterial({
+      map: this.smokeTex,
+      color: overcharged ? 0x72e6ff : 0xff9a3c,
+      transparent: true,
+      opacity: 0.95,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -3,
+    });
+    const emberMesh = new THREE.Mesh(this.emberGeo, emberMat);
+    emberMesh.position.copy(point).addScaledVector(n, 0.02);
+    emberMesh.quaternion.copy(mesh.quaternion);
+    emberMesh.scale.setScalar(overcharged ? 1.5 : 1.0);
+    this.scene.add(emberMesh);
+
+    this.decals.push({
+      mesh,
+      mat,
+      emberMesh,
+      emberMat,
+      life: 24,
+      maxLife: 24,
+      emberLife: overcharged ? 1.15 : 0.72,
+    });
+
+    // 2. Surface-specific impact debris!
+    if (hitWater) {
+      this.spawnWaterSplash(point, overcharged ? 1.35 : 1.0);
+      this.spawnSparks(point, overcharged ? 10 : 5, overcharged ? 0x8cecff : 0xffd284, 6.2, false);
+    } else {
+      // Granite / Masonry chips + stone dust puff + directional hot ricochet sparks
+      this.spawnSmokePuff(point.clone().addScaledVector(n, 0.08), 3, 0.24, 0x9aa4b2);
+      this.spawnSparks(point, overcharged ? 14 : 9, overcharged ? 0x8aeaff : 0xffcf78, 8.2, false);
+      for (let i = 0; i < 6; i++) {
+        const chipMat = new THREE.MeshStandardMaterial({
+          color: 0x3b424f,
+          roughness: 0.88,
+          metalness: 0.08,
+          transparent: true,
+          opacity: 1,
+        });
+        const chip = new THREE.Mesh(this.rubbleGeo, chipMat);
+        chip.position.copy(point).addScaledVector(n, 0.05);
+        chip.scale.setScalar(0.55 + Math.random() * 0.85);
+        const vel = n
+          .clone()
+          .multiplyScalar(2.4 + Math.random() * 3.6)
+          .add(new THREE.Vector3((Math.random() - 0.5) * 4.2, 1.4 + Math.random() * 2.8, (Math.random() - 0.5) * 4.2));
+        this.scene.add(chip);
+        this.sparks.push({
+          mesh: chip,
+          vel,
+          rotVel: new THREE.Vector3(Math.random() * 16, Math.random() * 16, Math.random() * 16),
+          gravity: 16.5,
+          life: 0.55 + Math.random() * 0.35,
+          maxLife: 0.9,
+          bounce: true,
+          alignVelocity: false,
+        });
+      }
+    }
+  }
+
+  /**
+   * Wet cobblestone rainwater splash plume + expanding puddle ripple (for floor hits & CoD Tactical Slides!).
+   */
+  public spawnWaterSplash(pos: THREE.Vector3, scale = 1.0): void {
+    const ringPos = new THREE.Vector3(pos.x, Math.max(0.03, pos.y + 0.02), pos.z);
+    this.spawnShockwaveRing(ringPos, 0x96dcff, 1.45 * scale, 0.28, true);
+
+    const dropCount = Math.round(9 * scale);
+    for (let i = 0; i < dropCount; i++) {
+      const mat = new THREE.MeshBasicMaterial({
+        color: i % 2 === 0 ? 0xdaf4ff : 0x7ec8ee,
+        transparent: true,
+        opacity: 0.82,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      });
+      const drop = new THREE.Mesh(this.dropletGeo, mat);
+      drop.position.set(pos.x + (Math.random() - 0.5) * 0.14, Math.max(0.05, pos.y + 0.04), pos.z + (Math.random() - 0.5) * 0.14);
+      const ang = Math.random() * Math.PI * 2;
+      const radialSpd = (1.1 + Math.random() * 2.4) * scale;
+      const vel = new THREE.Vector3(
+        Math.cos(ang) * radialSpd,
+        (2.8 + Math.random() * 3.8) * scale,
+        Math.sin(ang) * radialSpd,
+      );
+      this.scene.add(drop);
+      this.sparks.push({
+        mesh: drop,
+        vel,
+        rotVel: new THREE.Vector3(0, 0, 0),
+        gravity: 15.5,
+        life: 0.34 + Math.random() * 0.18,
+        maxLife: 0.52,
+        bounce: false,
+        alignVelocity: true,
+      });
+    }
+  }
+
+  /**
+   * Differentiated CoD-grade enemy hit impact VFX (body mist, gold headshot burst, cyan armor ricochet, crimson kill cloud).
+   */
+  public spawnEnemyHitBurst(pos: THREE.Vector3, kind: 'normal' | 'crit' | 'armor' | 'kill'): void {
+    if (kind === 'armor') {
+      this.triggerFlash(pos, 0x76d4ff, 6.5, 0.06);
+      this.spawnSparks(pos, 16, 0x8ae4ff, 10.2, false);
+      this.spawnSmokePuff(pos, 2, 0.22, 0x92c8e8);
+      return;
+    }
+    if (kind === 'crit') {
+      this.triggerFlash(pos, 0xffe49c, 8.5, 0.08);
+      this.spawnSparks(pos, 18, 0xffd978, 9.8, false);
+      this.spawnSparks(pos, 7, 0x9eeeff, 6.2, true);
+      this.spawnShockwaveRing(pos, 0xffe296, 1.35, 0.2, false);
+      this.spawnSmokePuff(pos, 3, 0.28, 0x9a3648);
+      return;
+    }
+    if (kind === 'kill') {
+      this.triggerFlash(pos, 0xff7088, 9.5, 0.1);
+      this.spawnSparks(pos, 16, 0xff8c66, 9.2, false);
+      this.spawnSparks(pos, 12, 0xa8eaff, 6.6, true);
+      this.spawnSmokePuff(pos, 5, 0.38, 0x8c2838);
+      return;
+    }
+    // Standard crisp flesh/cloth impact burst
+    this.spawnSparks(pos, 10, 0xffcc78, 7.6, false);
+    this.spawnSmokePuff(pos, 2, 0.24, 0x7e2836);
+  }
+
   public spawnSparks(pos: THREE.Vector3, count: number, color: number, speed = 7.5, silverPetals = false): void {
     for (let i = 0; i < count; i++) {
       const mat = new THREE.MeshBasicMaterial({
@@ -220,13 +488,13 @@ export class VfxManager {
   }
 
   /**
-   * Soft billowy gunsmoke sprites expanding & drifting upward (no raw sphere blobs!).
+   * Soft billowy gunsmoke / impact dust sprites expanding & drifting upward (no raw sphere blobs!).
    */
-  public spawnSmokePuff(pos: THREE.Vector3, count = 4, baseScale = 0.28): void {
+  public spawnSmokePuff(pos: THREE.Vector3, count = 4, baseScale = 0.28, colorHex = 0xc2d4e8): void {
     for (let i = 0; i < count; i++) {
       const mat = new THREE.SpriteMaterial({
         map: this.smokeTex,
-        color: 0xc2d4e8,
+        color: colorHex,
         transparent: true,
         opacity: 0.34,
         depthWrite: false,
@@ -331,6 +599,25 @@ export class VfxManager {
       this.flashTimer -= dt;
       if (this.flashTimer <= 0) {
         this.flashLight.intensity = 0;
+      }
+    }
+
+    for (let i = this.decals.length - 1; i >= 0; i--) {
+      const d = this.decals[i];
+      d.life -= dt;
+      if (d.emberLife > 0) {
+        d.emberLife = Math.max(0, d.emberLife - dt);
+        d.emberMat.opacity = Math.min(1, d.emberLife * 1.4);
+        d.emberMesh.visible = d.emberLife > 0;
+      }
+      if (d.life <= 0) {
+        this.scene.remove(d.mesh);
+        this.scene.remove(d.emberMesh);
+        d.mat.dispose();
+        d.emberMat.dispose();
+        this.decals.splice(i, 1);
+      } else if (d.life < 3) {
+        d.mat.opacity = Math.min(d.mat.opacity, d.life / 3);
       }
     }
 
