@@ -51,7 +51,7 @@ export class GameEngine {
     volume: 0.72,
     fov: 76,
     bloomEnabled: true,
-    aoEnabled: true,
+    aoEnabled: false,
     graphicsQuality: 'high',
   };
 
@@ -125,16 +125,16 @@ export class GameEngine {
       antialias: true,
       powerPreference: 'high-performance',
     });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.75));
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
     this.renderer.setSize(window.innerWidth, window.innerHeight);
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.38;
+    this.renderer.toneMappingExposure = 1.04;
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
 
     this.scene = new THREE.Scene();
-    this.scene.background = new THREE.Color(0x0b111c);
+    this.scene.background = new THREE.Color(0x3a4d66);
     // Instant frame-0 fallback PMREM IBL; seamlessly upgraded by real equirectangular sky once loaded!
     this.scene.environment = createVictorianNightEnvironment(this.renderer);
 
@@ -156,7 +156,7 @@ export class GameEngine {
 
     // AAA Post-Processing Pipeline: RenderPass -> GTAO Contact Shadows -> Calibrated Selective Bloom -> 35mm Filmic Grading -> OutputPass
     this.composer = new EffectComposer(this.renderer);
-    this.composer.setPixelRatio(Math.min(window.devicePixelRatio, 1.75));
+    this.composer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
     this.composer.setSize(window.innerWidth, window.innerHeight);
 
     const renderPass = new RenderPass(this.scene, this.camera);
@@ -192,15 +192,49 @@ export class GameEngine {
     // Strictly calibrated bloom: ONLY true light sources & muzzle blasts glow — NEVER washes out metal or stone!
     this.bloomPass = new UnrealBloomPass(
       new THREE.Vector2(Math.floor(window.innerWidth / 2), Math.floor(window.innerHeight / 2)),
-      0.24,
-      0.34,
-      0.95,
+      0.22,
+      0.32,
+      0.96,
     );
     this.composer.addPass(this.bloomPass);
 
     this.cinematicPass = new ShaderPass(CinematicPostShader);
     this.composer.addPass(this.cinematicPass);
     this.composer.addPass(new OutputPass());
+
+    if ((import.meta as unknown as { env?: { DEV?: boolean } }).env?.DEV) {
+      (window as unknown as Record<string, unknown>).__playtest = {
+        getState: () => ({
+          phase: this.phase,
+          pos: { x: +this.playerFootPos.x.toFixed(2), y: +this.playerFootPos.y.toFixed(2), z: +this.playerFootPos.z.toFixed(2) },
+          yaw: +this.yaw.toFixed(2),
+          pitch: +this.pitch.toFixed(2),
+          sector: this.currentSector,
+          hp: Math.round(this.hp),
+          kills: this.telemetry.kills,
+          fps: this.fps,
+          enemies: this.enemyManager.enemies
+            .filter((e) => e.alive)
+            .map((e) => ({ name: e.name, sector: e.sector, x: +e.position.x.toFixed(1), y: +e.position.y.toFixed(1), z: +e.position.z.toFixed(1) })),
+        }),
+        moveTo: (x: number, y: number, z: number, yaw = 0, pitch = -0.04) => {
+          this.playerFootPos.set(x, y, z);
+          this.playerVel.set(0, 0, 0);
+          this.yaw = yaw;
+          this.pitch = pitch;
+          this.checkMissionProgression();
+        },
+        aimAt: (tx: number, ty: number, tz: number) => {
+          const eye = this.camera.position;
+          const dx = tx - eye.x;
+          const dy = ty - eye.y;
+          const dz = tz - eye.z;
+          this.yaw = Math.atan2(-dx, -dz);
+          this.pitch = Math.atan2(dy, Math.hypot(dx, dz));
+        },
+        fire: () => this.handlePrimaryAction(),
+      };
+    }
 
     this.bindEvents();
     this.lastTimestamp = performance.now();
@@ -231,7 +265,7 @@ export class GameEngine {
         this.composer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
       } else if (next.graphicsQuality === 'high') {
         this.settings.bloomEnabled = true;
-        this.settings.aoEnabled = true;
+        this.settings.aoEnabled = false;
         this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
         this.composer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
       } else {
@@ -253,14 +287,16 @@ export class GameEngine {
     this.audio.setBossMusic(false);
 
     this.enemyManager.clearAll();
+    this.district.resetCanisters();
     this.spawnedSectors.clear();
     this.currentSector = 0;
 
-    this.playerFootPos.set(0, 0, 60.0);
+    // Spawn on elevated Entry Terrace (y=0.72) overlooking the entire sunlit Market Boulevard!
+    this.playerFootPos.set(0, 0.72, 57.5);
     this.playerVel.set(0, 0, 0);
     this.eyeHeight = 1.68;
     this.yaw = 0;
-    this.pitch = 0;
+    this.pitch = -0.04;
     this.recoilPitchOffset = 0;
     this.recoilYawOffset = 0;
     this.isSprinting = false;
@@ -427,14 +463,23 @@ export class GameEngine {
     }
 
     const enemyHits = this.raycaster.intersectObjects(this.enemyManager.getAllHitMeshes(), false);
+    const canisterHits = this.raycaster.intersectObjects(this.district.getActiveCanisterHitMeshes(), false);
     const worldHits = this.raycaster.intersectObjects(this.district.bulletBlockMeshes, false);
 
     const enemyDist = enemyHits.length > 0 ? enemyHits[0].distance : Infinity;
+    const canisterDist = canisterHits.length > 0 ? canisterHits[0].distance : Infinity;
     const worldDist = worldHits.length > 0 ? worldHits[0].distance : Infinity;
 
     const endPoint = new THREE.Vector3();
 
-    if (enemyHits.length > 0 && enemyDist < worldDist) {
+    if (canisterHits.length > 0 && canisterDist < enemyDist && canisterDist < worldDist) {
+      endPoint.copy(canisterHits[0].point);
+      const cid = canisterHits[0].object.userData.canisterId as number | undefined;
+      if (cid !== undefined) {
+        this.telemetry.shotsHit++;
+        this.detonateCanister(cid);
+      }
+    } else if (enemyHits.length > 0 && enemyDist < worldDist) {
       const hit = enemyHits[0];
       endPoint.copy(hit.point);
       const id = hit.object.userData.enemyId as number | undefined;
@@ -490,6 +535,40 @@ export class GameEngine {
     }
 
     this.vfx.spawnBulletTracer(res.muzzleWorldPos, endPoint, res.overcharged ? 0x9ceeff : 0xffd68e, 0.018);
+  }
+
+  private detonateCanister(canisterId: number): void {
+    const c = this.district.canisters.find((x) => x.id === canisterId && x.active);
+    if (!c) return;
+    c.active = false;
+    c.group.visible = false;
+
+    this.audio.playSilveriumExplosion();
+    this.screenShake = Math.min(0.65, this.screenShake + 0.34);
+    this.vfx.triggerFlash(c.position, 0xffaa44, 24, 0.16);
+    this.vfx.spawnShockwaveRing(c.position, 0xffb454, 7.2, 0.42, true);
+    this.vfx.spawnSparks(c.position, 34, 0xffc864, 12, false);
+    this.vfx.spawnSmokePuff(c.position, 8, 0.65, 0x3b3530);
+
+    const blastRadius = 7.5;
+    let hitAny = false;
+    for (const e of this.enemyManager.enemies) {
+      if (!e.alive) continue;
+      const d = e.position.distanceTo(c.position);
+      if (d <= blastRadius) {
+        hitAny = true;
+        const falloff = 1 - (d / blastRadius) * 0.45;
+        const out = this.enemyManager.applyDamage(e, 145 * falloff, 'body');
+        const away = e.position.clone().sub(c.position).setY(0);
+        if (away.lengthSq() > 0.01) e.knockbackVel.addScaledVector(away.normalize(), 11.5 * falloff);
+        if (out.killed) this.onEnemyKilled(e, false, 'FUEL BLAST');
+      }
+    }
+    if (hitAny) {
+      this.hitmarkerKind = 'kill';
+      this.hitmarkerTimer = 0.28;
+      this.audio.playHitConfirm('kill');
+    }
   }
 
   private performSabreMelee(): void {

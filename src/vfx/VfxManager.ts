@@ -245,9 +245,8 @@ export class VfxManager {
    * Spawns dynamic barrel flash, wispy gunsmoke clouds, and hot muzzle sparks for enemy & player shots!
    */
   public spawnMuzzleBurst(pos: THREE.Vector3, color: number): void {
-    this.triggerFlash(pos, color, 8.5, 0.07);
-    this.spawnSmokePuff(pos, 3, 0.24);
-    this.spawnSparks(pos, 5, color, 6.2, false);
+    this.triggerFlash(pos, color, 8.5, 0.065);
+    this.spawnSmokePuff(pos, 2, 0.14, 0xd8dce4);
   }
 
   /**

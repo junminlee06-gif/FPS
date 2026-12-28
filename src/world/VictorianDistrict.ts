@@ -21,7 +21,14 @@ export interface SectorSpawnSpec {
   y: number;
   z: number;
   archetype: 'rifleman' | 'gunman' | 'enforcer' | 'duelist' | 'commander';
-  facingYaw?: number;
+}
+
+export interface ExplosiveCanister {
+  id: number;
+  group: THREE.Group;
+  hitMesh: THREE.Mesh;
+  position: THREE.Vector3;
+  active: boolean;
 }
 
 interface LampAnchor {
@@ -32,22 +39,18 @@ interface LampAnchor {
   phase: number;
 }
 
-interface RainRipple {
-  mesh: THREE.Mesh;
-  age: number;
-  maxAge: number;
-}
-
 /**
- * Multi-Zone 135m Victorian London / Silvernia Urban-to-Cathedral Tactical FPS Mission Map:
- * - Sector 0 (z: +62 -> +22): Gaslamp Boulevard (wet granite road, raised sidewalks, 3D gothic townhouses,
- *   overturned Hackney carriage cover, supply barricades, side arcade)
- * - Sector 1 (z: +22 -> -12): Iron Viaduct & Elevated Stone Overpass Bridge (walkable stone stairs up to y=3.2m,
- *   2-level vertical combat across parapets & arch checkpoint below)
- * - Sector 2 (z: -12 -> -46): Cloister Courtyard & Cathedral Steps (flanking stone colonnades, octagonal dark
- *   stone fountain, sweeping steps up to y=2.0m, towering twin-spire Cathedral facade & rose stained glass)
- * - Sector 3 (z: -46 -> -74): Silvernia Cathedral Nave & Sanctum (vaulted interior columns, oak pews for cover,
- *   glowing apse rose window & moonlight shafts, Commander showdown at altar)
+ * AAA Multi-Lane Victorian Silvernia FPS Mission Level (135m):
+ * Designed around clear FPS sightlines, leading lines, 3-lane cover flow, vertical flanking,
+ * and Silver Palace golden-blue twilight readability:
+ * - Sector 0 (z: +58 -> +18): Royal Market Boulevard — elevated start terrace, 16m immediate ambush
+ *   around overturned Royal Carriage, East elevated marble balcony (y=2.4m), West covered shop arcade!
+ * - Sector 1 (z: +18 -> -14): Twin-Tier Stone Viaduct — dual crimson-carpeted grand staircases up to
+ *   y=3.2m overpass bridge, vaulted carriage arch below, smuggler side-arch flank!
+ * - Sector 2 (z: -14 -> -44): Sunlit Fountain Plaza & Cloister Galleries — wide 36m civic square,
+ *   2-tier ivory fountain, circular cover benches, flanking colonnades, brazier-lit cathedral steps!
+ * - Sector 3 (z: -44 -> -72): Silvernia Cathedral Nave — golden diagonal sunbeams, crimson aisle
+ *   carpet leading straight to the High Altar Dais & Rose Stained-Glass Window!
  */
 export class VictorianDistrict {
   public readonly group = new THREE.Group();
@@ -58,24 +61,25 @@ export class VictorianDistrict {
   public readonly coverPoints: CoverPoint[] = [];
   public readonly sectorSpawns: SectorSpawnSpec[] = [];
   public readonly objectives: MissionObjective[] = [];
+  public readonly canisters: ExplosiveCanister[] = [];
 
   private nextCoverId = 1;
+  private nextCanisterId = 1;
   private lampAnchors: LampAnchor[] = [];
   private activeLampPool: THREE.PointLight[] = [];
   private godrayMats: THREE.ShaderMaterial[] = [];
   private mistMats: THREE.ShaderMaterial[] = [];
-  private mistMeshes: THREE.Mesh[] = [];
-  private moonLight!: THREE.DirectionalLight;
-  private moonTarget = new THREE.Object3D();
-  private lightningLight!: THREE.DirectionalLight;
-  private lightningCooldown = 16;
-  private lightningFlash = 0;
+  private brazierFlames: { mesh: THREE.Object3D; baseScale: number; phase: number }[] = [];
+  private bannerMeshes: { mesh: THREE.Mesh; phase: number }[] = [];
 
+  private sunLight!: THREE.DirectionalLight;
+  private sunTarget = new THREE.Object3D();
   private rainLines!: THREE.LineSegments;
   private rainPositions!: Float32Array;
-  private rainRipples: RainRipple[] = [];
+  private contactShadowTex!: THREE.CanvasTexture;
+  private flameTex!: THREE.CanvasTexture;
 
-  // Shared PBR Materials (all backed by real photorealistic textures!)
+  // Calibrated High-Visibility Silver Palace PBR Materials
   private matRoad!: THREE.MeshStandardMaterial;
   private matSidewalk!: THREE.MeshStandardMaterial;
   private matStone!: THREE.MeshStandardMaterial;
@@ -86,194 +90,262 @@ export class VictorianDistrict {
   private matDarkIron!: THREE.MeshStandardMaterial;
   private matBrass!: THREE.MeshStandardMaterial;
   private matCarriageBody!: THREE.MeshStandardMaterial;
+  private matCrimsonBanner!: THREE.MeshStandardMaterial;
+  private matAwningStripe!: THREE.MeshStandardMaterial;
+  private matCarpet!: THREE.MeshStandardMaterial;
   private matLampFlame!: THREE.MeshBasicMaterial;
   private matCathedralFloor!: THREE.MeshStandardMaterial;
 
   constructor(private readonly scene: THREE.Scene, private readonly pbr: PbrAssetBundle) {
+    this.contactShadowTex = this.createContactShadowTexture();
+    this.flameTex = this.createFlameTexture();
     this.initMaterials();
     this.setupLightingAndFog();
     this.buildStreetsAndPlatforms();
-    this.buildSector1Boulevard();
+    this.buildSector1MarketBoulevard();
     this.buildSector2ViaductBridge();
-    this.buildSector3CloisterCourtyard();
+    this.buildSector3FountainCourtyard();
     this.buildSector4CathedralSanctum();
     this.batchStaticGeometry();
-    this.buildStreetSteamAndRain();
+    this.buildInteractiveCanisters();
+    this.buildAtmosphericMistAndLightRain();
     this.defineObjectivesAndSpawns();
     this.scene.add(this.group);
+  }
+
+  private createFlameTexture(): THREE.CanvasTexture {
+    const c = document.createElement('canvas');
+    c.width = 64;
+    c.height = 96;
+    const ctx = c.getContext('2d')!;
+    const g = ctx.createRadialGradient(32, 62, 2, 32, 52, 30);
+    g.addColorStop(0, 'rgba(255, 250, 220, 1.0)');
+    g.addColorStop(0.28, 'rgba(255, 190, 75, 0.92)');
+    g.addColorStop(0.62, 'rgba(235, 92, 24, 0.48)');
+    g.addColorStop(1, 'rgba(180, 40, 10, 0)');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, 64, 96);
+    return new THREE.CanvasTexture(c);
+  }
+
+  private createContactShadowTexture(): THREE.CanvasTexture {
+    const c = document.createElement('canvas');
+    c.width = 64;
+    c.height = 64;
+    const ctx = c.getContext('2d')!;
+    const g = ctx.createRadialGradient(32, 32, 4, 32, 32, 30);
+    g.addColorStop(0, 'rgba(8, 12, 20, 0.58)');
+    g.addColorStop(0.55, 'rgba(8, 12, 20, 0.28)');
+    g.addColorStop(1, 'rgba(8, 12, 20, 0)');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, 64, 64);
+    const tex = new THREE.CanvasTexture(c);
+    return tex;
+  }
+
+  private addContactShadow(x: number, y: number, z: number, sx: number, sz: number): void {
+    const mat = new THREE.MeshBasicMaterial({
+      map: this.contactShadowTex,
+      transparent: true,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+    });
+    const m = new THREE.Mesh(new THREE.PlaneGeometry(sx, sz), mat);
+    m.rotation.x = -Math.PI / 2;
+    m.position.set(x, y + 0.015, z);
+    m.raycast = () => {};
+    this.group.add(m);
   }
 
   private initMaterials(): void {
     const roadMaps = clonePbrRepeat(this.pbr.cobblestone, 6, 38);
     this.matRoad = enhanceWetStreetMaterial(
       new THREE.MeshStandardMaterial({
-        color: 0xa6adb8,
+        color: 0xb4bcc8,
         map: roadMaps.map,
         normalMap: roadMaps.normalMap,
-        normalScale: new THREE.Vector2(1.15, 1.15),
+        normalScale: new THREE.Vector2(1.1, 1.1),
         roughnessMap: roadMaps.roughnessMap,
-        roughness: 0.72,
+        roughness: 0.7,
         metalness: 0.08,
-        envMapIntensity: 0.95,
+        envMapIntensity: 0.92,
       }),
-      0.86,
+      0.74,
     );
 
     const sidewalkMaps = clonePbrRepeat(this.pbr.stone, 2.5, 34);
-    this.matSidewalk = enhanceWetStreetMaterial(
-      new THREE.MeshStandardMaterial({
-        color: 0x9aa0a8,
-        map: sidewalkMaps.map,
-        normalMap: sidewalkMaps.normalMap,
-        normalScale: new THREE.Vector2(0.85, 0.85),
-        roughnessMap: sidewalkMaps.roughnessMap,
-        roughness: 0.78,
-        metalness: 0.04,
-        envMapIntensity: 0.65,
-      }),
-      0.42,
-    );
-
-    const stoneMaps = clonePbrRepeat(this.pbr.stone, 2.5, 2.5);
-    this.matStone = new THREE.MeshStandardMaterial({
-      color: 0x8e9298,
-      map: stoneMaps.map,
-      normalMap: stoneMaps.normalMap,
-      normalScale: new THREE.Vector2(1.05, 1.05),
-      roughnessMap: stoneMaps.roughnessMap,
-      roughness: 0.84,
-      metalness: 0.05,
-      envMapIntensity: 0.55,
+    this.matSidewalk = new THREE.MeshStandardMaterial({
+      color: 0xc2beb6,
+      map: sidewalkMaps.map,
+      normalMap: sidewalkMaps.normalMap,
+      normalScale: new THREE.Vector2(0.85, 0.85),
+      roughnessMap: sidewalkMaps.roughnessMap,
+      roughness: 0.76,
+      metalness: 0.04,
+      envMapIntensity: 0.58,
     });
 
-    const trimMaps = clonePbrRepeat(this.pbr.stone, 1.4, 0.5);
+    const stoneMaps = clonePbrRepeat(this.pbr.stone, 2.4, 2.4);
+    this.matStone = new THREE.MeshStandardMaterial({
+      color: 0xbab6ae,
+      map: stoneMaps.map,
+      normalMap: stoneMaps.normalMap,
+      normalScale: new THREE.Vector2(1.0, 1.0),
+      roughnessMap: stoneMaps.roughnessMap,
+      roughness: 0.82,
+      metalness: 0.04,
+      envMapIntensity: 0.52,
+    });
+
+    const trimMaps = clonePbrRepeat(this.pbr.stone, 4.2, 0.65);
     this.matStoneTrim = new THREE.MeshStandardMaterial({
-      color: 0xa2a5ab,
+      color: 0xc8c3b8,
       map: trimMaps.map,
       normalMap: trimMaps.normalMap,
       normalScale: new THREE.Vector2(0.8, 0.8),
       roughnessMap: trimMaps.roughnessMap,
       roughness: 0.72,
-      metalness: 0.06,
-      envMapIntensity: 0.65,
+      metalness: 0.05,
+      envMapIntensity: 0.62,
     });
 
     const facadeMaps = clonePbrRepeat(this.pbr.facade, 2, 1.5);
     this.matFacade = new THREE.MeshStandardMaterial({
-      color: 0xc2c7d0,
+      color: 0xc8c4ba,
       map: facadeMaps.map,
       normalMap: facadeMaps.normalMap,
-      normalScale: new THREE.Vector2(1.25, 1.25),
+      normalScale: new THREE.Vector2(1.15, 1.15),
       roughnessMap: facadeMaps.roughnessMap,
       roughness: 0.78,
-      metalness: 0.06,
-      emissive: new THREE.Color(0xffb45c),
+      metalness: 0.05,
+      emissive: new THREE.Color(0xffb458),
       emissiveMap: facadeMaps.emissiveMap,
-      emissiveIntensity: 2.15,
-      envMapIntensity: 0.75,
+      emissiveIntensity: 1.9,
+      envMapIntensity: 0.62,
     });
 
     const slateMaps = clonePbrRepeat(this.pbr.slate, 4, 2);
     this.matSlateRoof = new THREE.MeshStandardMaterial({
-      color: 0x7e8a9c,
+      color: 0x6c7c92,
       map: slateMaps.map,
       normalMap: slateMaps.normalMap,
-      normalScale: new THREE.Vector2(1.1, 1.1),
+      normalScale: new THREE.Vector2(1.05, 1.05),
       roughnessMap: slateMaps.roughnessMap,
       roughness: 0.52,
       metalness: 0.14,
-      envMapIntensity: 0.95,
+      envMapIntensity: 0.85,
     });
 
-    const timberMaps = clonePbrRepeat(this.pbr.timber, 1.4, 1.4);
+    const timberMaps = clonePbrRepeat(this.pbr.timber, 1.5, 1.5);
     this.matTimber = new THREE.MeshStandardMaterial({
-      color: 0xb6a492,
+      color: 0x9c826a,
       map: timberMaps.map,
       normalMap: timberMaps.normalMap,
       normalScale: new THREE.Vector2(1.05, 1.05),
       roughnessMap: timberMaps.roughnessMap,
       roughness: 0.78,
-      metalness: 0.06,
-      envMapIntensity: 0.65,
+      metalness: 0.05,
+      envMapIntensity: 0.52,
     });
 
     this.matDarkIron = new THREE.MeshStandardMaterial({
-      color: 0x222832,
-      roughness: 0.34,
-      metalness: 0.86,
-      envMapIntensity: 1.1,
+      color: 0x262c36,
+      roughness: 0.36,
+      metalness: 0.85,
+      envMapIntensity: 0.95,
     });
 
     this.matBrass = new THREE.MeshStandardMaterial({
-      color: 0xc8a462,
-      roughness: 0.28,
+      color: 0xd0ac64,
+      roughness: 0.26,
       metalness: 0.9,
-      envMapIntensity: 1.2,
+      envMapIntensity: 1.15,
     });
 
     this.matCarriageBody = new THREE.MeshStandardMaterial({
-      color: 0x222730,
+      color: 0x242a34,
       map: this.pbr.leather.map,
       normalMap: this.pbr.leather.normalMap,
       normalScale: new THREE.Vector2(0.5, 0.5),
-      roughness: 0.22,
+      roughness: 0.26,
       metalness: 0.24,
-      envMapIntensity: 1.4,
+      envMapIntensity: 1.25,
+    });
+
+    this.matCrimsonBanner = new THREE.MeshStandardMaterial({
+      color: 0x841a26,
+      roughness: 0.74,
+      metalness: 0.06,
+      side: THREE.DoubleSide,
+    });
+
+    this.matAwningStripe = new THREE.MeshStandardMaterial({
+      color: 0x6e1e28,
+      roughness: 0.78,
+      metalness: 0.04,
+      side: THREE.DoubleSide,
+    });
+
+    this.matCarpet = new THREE.MeshStandardMaterial({
+      color: 0x7a1a26,
+      roughness: 0.85,
+      metalness: 0.02,
     });
 
     this.matLampFlame = new THREE.MeshBasicMaterial({
-      color: 0xffd288,
+      color: 0xffd88a,
     });
 
     const cathFloorMaps = clonePbrRepeat(this.pbr.stone, 5, 7);
     this.matCathedralFloor = enhanceWetStreetMaterial(
       new THREE.MeshStandardMaterial({
-        color: 0x868e9a,
+        color: 0xa4aab4,
         map: cathFloorMaps.map,
         normalMap: cathFloorMaps.normalMap,
         normalScale: new THREE.Vector2(0.65, 0.65),
         roughnessMap: cathFloorMaps.roughnessMap,
         roughness: 0.36,
-        metalness: 0.12,
-        envMapIntensity: 1.25,
+        metalness: 0.1,
+        envMapIntensity: 1.1,
       }),
-      0.55,
+      0.38,
     );
   }
 
   private setupLightingAndFog(): void {
-    // Rich moody Victorian midnight mist tuned cleanly to the equirect sky horizon
-    this.scene.fog = new THREE.FogExp2(0x0c1320, 0.0124);
+    // Rich Silver Palace Blue-Hour / Golden-Dusk atmosphere (crystal clear + deep cinematic shadow drama!)
+    this.scene.fog = new THREE.FogExp2(0x2a384e, 0.0086);
 
-    // Balanced cool-silver sky + warm wet street bounce hemisphere fill so stone details read cleanly
-    const hemi = new THREE.HemisphereLight(0x82acdf, 0x3b2c20, 0.88);
+    // Balanced twilight sky + warm stone bounce hemisphere fill (sculpted shadows without black crushing!)
+    const hemi = new THREE.HemisphereLight(0x82b0e0, 0x524236, 0.78);
     this.group.add(hemi);
 
-    // Primary Moon directional light with crisp 2048x2048 soft shadows following player progress
-    this.moonLight = new THREE.DirectionalLight(0xb8d4ff, 2.35);
-    this.moonLight.position.set(-22, 42, 24);
-    this.moonLight.castShadow = true;
-    this.moonLight.shadow.mapSize.set(2048, 2048);
-    this.moonLight.shadow.camera.near = 6;
-    this.moonLight.shadow.camera.far = 115;
-    const d = 34;
-    this.moonLight.shadow.camera.left = -d;
-    this.moonLight.shadow.camera.right = d;
-    this.moonLight.shadow.camera.top = d;
-    this.moonLight.shadow.camera.bottom = -d;
-    this.moonLight.shadow.bias = -0.00045;
-    this.moonLight.shadow.normalBias = 0.025;
-    this.moonLight.target = this.moonTarget;
-    this.group.add(this.moonLight, this.moonTarget);
+    // Low-angle Golden-Amber Afternoon Twilight Sun slicing diagonally across streets & arches!
+    this.sunLight = new THREE.DirectionalLight(0xffd29e, 2.15);
+    this.sunLight.position.set(-24, 32, 22);
+    this.sunLight.castShadow = true;
+    this.sunLight.shadow.mapSize.set(1024, 1024);
+    this.sunLight.shadow.camera.near = 6;
+    this.sunLight.shadow.camera.far = 96;
+    const d = 30;
+    this.sunLight.shadow.camera.left = -d;
+    this.sunLight.shadow.camera.right = d;
+    this.sunLight.shadow.camera.top = d;
+    this.sunLight.shadow.camera.bottom = -d;
+    this.sunLight.shadow.bias = -0.0005;
+    this.sunLight.shadow.normalBias = 0.03;
+    this.sunLight.target = this.sunTarget;
+    this.group.add(this.sunLight, this.sunTarget);
 
-    // Distant storm lightning burst
-    this.lightningLight = new THREE.DirectionalLight(0xcbe2ff, 0);
-    this.lightningLight.position.set(18, 60, -40);
-    this.group.add(this.lightningLight);
+    // Cool cerulean twilight backlight rim separating silhouettes cleanly
+    const coolRim = new THREE.DirectionalLight(0x7caae0, 0.64);
+    coolRim.position.set(22, 24, -32);
+    this.group.add(coolRim);
 
-    // Dynamic Pool of 8 real shadowless warm-amber gaslamp PointLights assigned to nearest lamps per frame!
+    // Pool of 8 warm dynamic PointLights assigned to nearest gaslamps/braziers around player
     for (let i = 0; i < 8; i++) {
-      const pl = new THREE.PointLight(0xff9c42, 0, 22, 1.75);
+      const pl = new THREE.PointLight(0xff9c42, 0, 26, 1.6);
       this.group.add(pl);
       this.activeLampPool.push(pl);
     }
@@ -345,75 +417,154 @@ export class VictorianDistrict {
     });
   }
 
+  /**
+   * Builds a sculpted 4-legged Wrought-Iron Victorian Fire Brazier with glowing coal bed
+   * and layered soft additive flame sprites (zero solid pyramid cones!).
+   */
+  private buildFireBrazier(x: number, y: number, z: number): void {
+    const g = new THREE.Group();
+    g.position.set(x, y, z);
+
+    // 4 Slanted wrought-iron tripod legs + ring brace
+    for (let i = 0; i < 4; i++) {
+      const a = (i / 4) * Math.PI * 2 + Math.PI / 4;
+      const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.04, 1.12, 6), this.matDarkIron);
+      leg.position.set(Math.cos(a) * 0.24, 0.54, Math.sin(a) * 0.24);
+      leg.rotation.z = -Math.cos(a) * 0.16;
+      leg.rotation.x = Math.sin(a) * 0.16;
+      leg.castShadow = true;
+      g.add(leg);
+    }
+    const brace = new THREE.Mesh(new THREE.TorusGeometry(0.24, 0.025, 6, 12), this.matDarkIron);
+    brace.rotation.x = Math.PI / 2;
+    brace.position.y = 0.45;
+    g.add(brace);
+
+    // Ribbed wrought-iron & brass fire bowl + glowing ember coal mound
+    const bowl = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.24, 0.28, 10), this.matDarkIron);
+    bowl.position.y = 1.12;
+    const rim = new THREE.Mesh(new THREE.TorusGeometry(0.42, 0.036, 6, 12), this.matBrass);
+    rim.rotation.x = Math.PI / 2;
+    rim.position.y = 1.25;
+    const coals = new THREE.Mesh(
+      new THREE.SphereGeometry(0.32, 10, 8, 0, Math.PI * 2, 0, Math.PI * 0.5),
+      new THREE.MeshBasicMaterial({ color: 0xff6e24 }),
+    );
+    coals.scale.set(1, 0.45, 1);
+    coals.position.y = 1.2;
+    g.add(bowl, rim, coals);
+
+    // Layered soft glowing additive flame sprite (zero hard pyramid geometry!)
+    const flameMat = new THREE.SpriteMaterial({
+      map: this.flameTex,
+      color: 0xffcf78,
+      transparent: true,
+      opacity: 0.92,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    const flame = new THREE.Sprite(flameMat);
+    flame.position.y = 1.62;
+    flame.scale.set(0.95, 1.28, 1);
+    flame.name = 'brazierFlame';
+    g.add(flame);
+    this.brazierFlames.push({ mesh: flame, baseScale: 1.28, phase: Math.random() * Math.PI * 2 });
+
+    this.group.add(g);
+    this.addContactShadow(x, y, z, 1.1, 1.1);
+    this.cylinderColliders.push({ x, z, radius: 0.4, minY: y, maxY: y + 1.5, blocksBullets: false });
+
+    this.lampAnchors.push({
+      pos: new THREE.Vector3(x, y + 1.9, z),
+      color: 0xff9438,
+      intensity: 28,
+      distance: 22,
+      phase: Math.random() * Math.PI * 2,
+    });
+  }
+
+  /**
+   * Builds a vertical hanging Royal Silvernia Crimson & Gold Banner — iconic architectural landmark & color contrast!
+   */
+  private buildRoyalBanner(x: number, y: number, z: number, rotY = 0, height = 3.4): void {
+    const g = new THREE.Group();
+    g.position.set(x, y, z);
+    g.rotation.y = rotY;
+
+    const rod = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.035, 1.25, 8), this.matBrass);
+    rod.rotation.z = Math.PI / 2;
+    g.add(rod);
+
+    const cloth = new THREE.Mesh(new THREE.PlaneGeometry(1.05, height), this.matCrimsonBanner);
+    cloth.position.y = -height * 0.5;
+    cloth.name = 'bannerCloth';
+    g.add(cloth);
+    this.bannerMeshes.push({ mesh: cloth, phase: Math.random() * Math.PI * 2 });
+
+    // Gold emblem diamond & hem trim
+    const trim = new THREE.Mesh(new THREE.BoxGeometry(1.06, 0.14, 0.025), this.matBrass);
+    trim.position.set(0, -height + 0.18, 0.01);
+    const crest = new THREE.Mesh(new THREE.OctahedronGeometry(0.22, 0), this.matBrass);
+    crest.scale.set(0.85, 1.25, 0.15);
+    crest.position.set(0, -height * 0.42, 0.02);
+    g.add(trim, crest);
+
+    this.group.add(g);
+  }
+
   private buildStreetsAndPlatforms(): void {
-    // 1. Main rain-slicked Victorian cobblestone road (z: +68 -> -48)
-    const road = new THREE.Mesh(new THREE.PlaneGeometry(36, 122), this.matRoad);
+    // 1. Main wet granite cobblestone boulevard & courtyard base
+    const road = new THREE.Mesh(new THREE.PlaneGeometry(40, 126), this.matRoad);
     road.rotation.x = -Math.PI / 2;
-    road.position.set(0, 0, 10);
+    road.position.set(0, 0, 9);
     road.receiveShadow = true;
     this.group.add(road);
     this.bulletBlockMeshes.push(road);
 
-    // 2. Raised carved granite sidewalks + beveled curbstones along Gaslamp Boulevard & Viaduct (z: +64 -> -12)
+    // 2. Elevated Player Start Overlook Terrace (z: +62 -> +53, y = +0.7m) with wide stone steps down to the avenue!
+    const terrace = new THREE.Mesh(new THREE.BoxGeometry(18, 0.72, 9.5), this.matSidewalk);
+    terrace.position.set(0, 0.36, 58.5);
+    terrace.receiveShadow = true;
+    this.group.add(terrace);
+    this.bulletBlockMeshes.push(terrace);
+    this.platforms.push({ minX: -9.5, maxX: 9.5, minZ: 53.8, maxZ: 63.5, yStart: 0.72, yEnd: 0.72 });
+    this.buildStoneStaircase(0, 53.8, 51.0, 13.5, 0.72, 0.0, 5, false);
+
+    // 3. Raised Bath-Limestone Sidewalks along Gaslamp Boulevard & Viaduct
     for (const side of [-1, 1]) {
       const swX = side * 9.2;
-      const sw = new THREE.Mesh(new THREE.BoxGeometry(4.4, 0.22, 78), this.matSidewalk);
-      sw.position.set(swX, 0.09, 26);
+      const sw = new THREE.Mesh(new THREE.BoxGeometry(4.4, 0.24, 78), this.matSidewalk);
+      sw.position.set(swX, 0.12, 24);
       sw.receiveShadow = true;
       this.group.add(sw);
       this.bulletBlockMeshes.push(sw);
 
-      // Granite curb lip catching wet moon sheen
-      const curb = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.23, 78), this.matStoneTrim);
-      curb.position.set(side * 6.95, 0.095, 26);
+      const curb = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.26, 78), this.matStoneTrim);
+      curb.position.set(side * 6.92, 0.13, 24);
       curb.castShadow = true;
       curb.receiveShadow = true;
       this.group.add(curb);
 
-      this.platforms.push({
-        minX: swX - 2.2,
-        maxX: swX + 2.2,
-        minZ: -13,
-        maxZ: 65,
-        yStart: 0.2,
-        yEnd: 0.2,
-      });
+      this.platforms.push({ minX: swX - 2.2, maxX: swX + 2.2, minZ: -14, maxZ: 64, yStart: 0.24, yEnd: 0.24 });
     }
 
-    // Cast-iron street storm grates along the gutters (add tactile micro-detail!)
-    for (let z = 54; z >= -10; z -= 16) {
-      for (const side of [-1, 1]) {
-        const grate = new THREE.Mesh(new THREE.BoxGeometry(0.75, 0.03, 1.15), this.matDarkIron);
-        grate.position.set(side * 6.35, 0.015, z);
-        grate.receiveShadow = true;
-        this.group.add(grate);
-      }
-    }
-
-    // Rear street blockade behind player start (z = +65) so player doesn't walk off-map
-    this.buildVictorianIronGate(0, 65.5, 22);
-    this.addBoxCollider(0, 3, 66, 26, 6, 1.6, true, false);
+    // Rear Victorian Iron Entry Gate behind player start
+    this.buildVictorianIronGate(0, 63.2, 22);
+    this.addBoxCollider(0, 3, 63.8, 26, 6, 1.4, true, false);
   }
 
-  /**
-   * Builds a genuine multi-layered 3D Victorian Gothic Townhouse bay with:
-   * - Photorealistic curtained arched window facade PBR + emissive
-   * - Projecting 3D stone pilasters, rusticated stringcourses & dentil cornice
-   * - Projecting 2nd-floor wrought-iron Juliet balconies
-   * - Steep Mansard pitched slate roof + dormer gables + brick chimney stacks!
-   */
   private buildVictorianTownhouse(
     x: number,
     z: number,
     widthAlongZ: number,
     depthX: number,
     height: number,
-    facingSign: 1 | -1, // +1 faces +X (west buildings), -1 faces -X (east buildings)
+    facingSign: 1 | -1,
+    addAwning = false,
   ): void {
     const g = new THREE.Group();
     g.position.set(x, 0, z);
 
-    // Main facade mass
     const body = new THREE.Mesh(new THREE.BoxGeometry(depthX, height, widthAlongZ), this.matFacade);
     body.position.y = height * 0.5;
     body.castShadow = true;
@@ -423,36 +574,43 @@ export class VictorianDistrict {
 
     const faceX = facingSign * (depthX * 0.5);
 
-    // Ground-floor heavy rusticated stone plinth base
-    const plinth = new THREE.Mesh(new THREE.BoxGeometry(0.42, 1.45, widthAlongZ + 0.14), this.matStone);
-    plinth.position.set(faceX + facingSign * 0.14, 0.72, 0);
-    plinth.castShadow = true;
+    // Pale limestone rusticated ground plinth & cornice trim bands
+    const plinth = new THREE.Mesh(new THREE.BoxGeometry(0.46, 1.45, widthAlongZ + 0.16), this.matStoneTrim);
+    plinth.position.set(faceX + facingSign * 0.16, 0.72, 0);
     plinth.receiveShadow = true;
     g.add(plinth);
 
-    // Mid-floor belt cornice & top projecting dentil eaves cornice
     for (const cy of [4.6, height - 0.35]) {
-      const cornice = new THREE.Mesh(new THREE.BoxGeometry(0.75, 0.52, widthAlongZ + 0.35), this.matStoneTrim);
-      cornice.position.set(faceX + facingSign * 0.28, cy, 0);
+      const cornice = new THREE.Mesh(new THREE.BoxGeometry(0.82, 0.54, widthAlongZ + 0.38), this.matStoneTrim);
+      cornice.position.set(faceX + facingSign * 0.3, cy, 0);
       cornice.castShadow = true;
       cornice.receiveShadow = true;
       g.add(cornice);
     }
 
-    // 3D Vertical projecting stone pilasters dividing window bays (kills flat-box look!)
+    // 3D Vertical Limestone Pilasters framing arched bays
     const bays = Math.max(2, Math.round(widthAlongZ / 4.2));
     for (let i = 0; i <= bays; i++) {
       const pz = -widthAlongZ * 0.5 + (i / bays) * widthAlongZ;
-      const pilaster = new THREE.Mesh(new THREE.BoxGeometry(0.45, height, 0.58), this.matStone);
+      const pilaster = new THREE.Mesh(new THREE.BoxGeometry(0.48, height, 0.62), this.matStoneTrim);
       pilaster.position.set(faceX + facingSign * 0.18, height * 0.5, pz);
       pilaster.castShadow = true;
       pilaster.receiveShadow = true;
       g.add(pilaster);
     }
 
-    // Wrought-iron 2nd-floor balcony + handrail brackets
+    // Optional Victorian Burgundy Shopfront Awning along ground floor (adds warm color & silhouette rhythm!)
+    if (addAwning) {
+      const awning = new THREE.Mesh(new THREE.BoxGeometry(2.3, 0.14, widthAlongZ - 1.6), this.matAwningStripe);
+      awning.position.set(faceX + facingSign * 1.1, 3.6, 0);
+      awning.rotation.z = -facingSign * 0.28;
+      awning.castShadow = true;
+      g.add(awning);
+    }
+
+    // 2nd-floor wrought-iron Juliet balcony
     const balcY = 4.9;
-    const balcSlab = new THREE.Mesh(new THREE.BoxGeometry(1.15, 0.18, widthAlongZ - 1.2), this.matStoneTrim);
+    const balcSlab = new THREE.Mesh(new THREE.BoxGeometry(1.15, 0.2, widthAlongZ - 1.2), this.matStoneTrim);
     balcSlab.position.set(faceX + facingSign * 0.55, balcY, 0);
     balcSlab.castShadow = true;
     g.add(balcSlab);
@@ -462,7 +620,7 @@ export class VictorianDistrict {
     topRail.position.set(railX, balcY + 0.92, 0);
     g.add(topRail);
 
-    const postCount = Math.max(4, Math.floor((widthAlongZ - 1.4) / 1.1));
+    const postCount = Math.max(4, Math.floor((widthAlongZ - 1.4) / 1.15));
     for (let p = 0; p <= postCount; p++) {
       const pz = -(widthAlongZ - 1.4) * 0.5 + (p / postCount) * (widthAlongZ - 1.4);
       const post = new THREE.Mesh(new THREE.BoxGeometry(0.055, 0.92, 0.055), this.matDarkIron);
@@ -470,44 +628,39 @@ export class VictorianDistrict {
       g.add(post);
     }
 
-    // Steep Mansard Pitched Slate Roof + Dormer Gables + Victorian Brick Chimneys!
-    const roofH = 4.2;
-    const roof = new THREE.Mesh(
-      new THREE.CylinderGeometry(depthX * 0.42, depthX * 0.68, roofH, 4),
+    // Clean Recessed Victorian Mansard Slate Roof + Stone Parapet Balustrade (ZERO overhanging triangles!)
+    const parapet = new THREE.Mesh(new THREE.BoxGeometry(0.45, 0.95, widthAlongZ + 0.15), this.matStoneTrim);
+    parapet.position.set(faceX + facingSign * 0.12, height + 0.48, 0);
+    parapet.castShadow = true;
+    g.add(parapet);
+
+    const roofH = 2.6;
+    const mansard = new THREE.Mesh(
+      new THREE.BoxGeometry(depthX - 0.7, roofH, widthAlongZ - 0.5),
       this.matSlateRoof,
     );
-    roof.rotation.y = Math.PI / 4;
-    roof.scale.set(1.0, 1.0, widthAlongZ / depthX);
-    roof.position.set(0, height + roofH * 0.48, 0);
-    roof.castShadow = true;
-    g.add(roof);
+    mansard.position.set(-facingSign * 0.2, height + roofH * 0.5, 0);
+    mansard.castShadow = true;
+    g.add(mansard);
 
-    // Ornate chimney stack + terracotta flue pots against the moonlit sky
+    const ridgeCap = new THREE.Mesh(
+      new THREE.BoxGeometry(depthX - 1.6, 0.75, widthAlongZ - 1.2),
+      this.matSlateRoof,
+    );
+    ridgeCap.position.set(-facingSign * 0.3, height + roofH + 0.35, 0);
+    g.add(ridgeCap);
+
     for (const cz of [-widthAlongZ * 0.28, widthAlongZ * 0.28]) {
-      const stack = new THREE.Mesh(new THREE.BoxGeometry(1.1, 2.8, 1.4), this.matStone);
-      stack.position.set(-facingSign * 0.8, height + roofH + 0.9, cz);
-      stack.castShadow = true;
+      const stack = new THREE.Mesh(new THREE.BoxGeometry(1.05, 2.4, 1.3), this.matStone);
+      stack.position.set(-facingSign * 0.7, height + roofH + 1.15, cz);
       g.add(stack);
-
-      for (const potOff of [-0.35, 0.35]) {
-        const pot = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.18, 0.65, 8), this.matStoneTrim);
-        pot.position.set(-facingSign * 0.8, height + roofH + 2.55, cz + potOff);
-        g.add(pot);
-      }
     }
 
     this.group.add(g);
     this.addBoxCollider(x, height * 0.5, z, depthX + 0.5, height, widthAlongZ, true, false);
   }
 
-  /**
-   * Builds an iconic 19th-Century Victorian Cast-Iron Street Gaslamp with:
-   * - Fluted iron post & ornate scroll bracket
-   * - Beveled glass-and-brass lantern housing + glowing filament
-   * - Silky Fresnel volumetric warm amber mist cone
-   * - Dynamic PointLight anchor for real local lighting on wet cobblestones!
-   */
-  private buildGaslamp(x: number, y: number, z: number, colorHex = 0xff9b42, intensity = 16): void {
+  private buildGaslamp(x: number, y: number, z: number, colorHex = 0xffa64a, intensity = 24): void {
     const g = new THREE.Group();
     g.position.set(x, y, z);
 
@@ -525,7 +678,6 @@ export class VictorianDistrict {
     collar.position.y = 4.45;
     g.add(collar);
 
-    // Hexagonal brass-framed lantern cage
     const glass = new THREE.Mesh(
       new THREE.CylinderGeometry(0.24, 0.16, 0.55, 6),
       new THREE.MeshBasicMaterial({ color: colorHex }),
@@ -537,11 +689,10 @@ export class VictorianDistrict {
     cap.position.y = 5.24;
     g.add(cap);
 
-    // Soft photographic misty amber gaslight halation beneath the lantern (zero hard cone edges!)
-    const coneMat = createVolumetricGodrayMaterial(colorHex, 0.068);
+    const coneMat = createVolumetricGodrayMaterial(colorHex, 0.055);
     this.godrayMats.push(coneMat);
-    const cone = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 2.75, 4.3, 20, 1, true), coneMat);
-    cone.position.y = 2.65;
+    const cone = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 2.5, 4.1, 18, 1, true), coneMat);
+    cone.position.y = 2.7;
     cone.raycast = () => {};
     g.add(cone);
 
@@ -551,66 +702,65 @@ export class VictorianDistrict {
     this.lampAnchors.push({
       pos: new THREE.Vector3(x, y + 4.75, z),
       color: colorHex,
-      intensity: intensity * 2.15,
-      distance: 28,
+      intensity,
+      distance: 25,
       phase: Math.random() * Math.PI * 2,
     });
   }
 
-  /**
-   * Builds a sculpted, tilted 19th-century Victorian Black Hackney Carriage acting as authentic FPS street cover!
-   */
   private buildHackneyCarriage(x: number, z: number, yaw: number, tilted = true): void {
     const g = new THREE.Group();
     g.position.set(x, 0, z);
     g.rotation.y = yaw;
     if (tilted) {
-      g.rotation.z = 0.24;
-      g.position.y = -0.14;
+      g.rotation.z = 0.22;
+      g.position.y = -0.12;
     }
 
-    // Undercarriage timber chassis
-    const chassis = new THREE.Mesh(new THREE.BoxGeometry(1.85, 0.24, 3.3), this.matTimber);
+    const chassis = new THREE.Mesh(new THREE.BoxGeometry(1.88, 0.24, 3.35), this.matTimber);
     chassis.position.set(0, 0.72, 0);
     chassis.castShadow = true;
     chassis.receiveShadow = true;
     g.add(chassis);
 
-    // Sculpted enclosed lacquered carriage cab
-    const cab = new THREE.Mesh(new THREE.BoxGeometry(1.8, 1.55, 2.25), this.matCarriageBody);
+    const cab = new THREE.Mesh(new THREE.BoxGeometry(1.82, 1.56, 2.28), this.matCarriageBody);
     cab.position.set(0, 1.58, -0.15);
     cab.castShadow = true;
     cab.receiveShadow = true;
     g.add(cab);
     this.bulletBlockMeshes.push(cab);
 
-    // Curved arched carriage roof + brass trim
-    const roof = new THREE.Mesh(new THREE.CylinderGeometry(0.95, 0.98, 2.34, 12, 1, false, 0, Math.PI), this.matCarriageBody);
+    // Royal Gold & Crimson livery stripe along carriage flanks so it pops crisply!
+    const trimBelt = new THREE.Mesh(new THREE.BoxGeometry(1.86, 0.14, 2.32), this.matBrass);
+    trimBelt.position.set(0, 1.48, -0.15);
+    const doorPanel = new THREE.Mesh(new THREE.BoxGeometry(1.85, 0.55, 1.1), this.matCrimsonBanner);
+    doorPanel.position.set(0, 1.15, -0.15);
+    g.add(trimBelt, doorPanel);
+
+    const roof = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.95, 0.98, 2.34, 12, 1, false, 0, Math.PI),
+      this.matCarriageBody,
+    );
     roof.rotation.z = Math.PI / 2;
     roof.rotation.x = Math.PI / 2;
     roof.scale.set(0.32, 1, 1);
     roof.position.set(0, 2.34, -0.15);
     g.add(roof);
 
-    // Driver's elevated box seat up front
     const seat = new THREE.Mesh(new THREE.BoxGeometry(1.55, 0.68, 0.78), this.matTimber);
     seat.position.set(0, 1.32, 1.34);
     seat.castShadow = true;
     g.add(seat);
 
-    // Brass coach lanterns flanking the driver box (one still faintly flickering!)
+    // Glowing warm brass coach lanterns
     for (const s of [-1, 1]) {
       const lamp = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.28, 0.18), this.matBrass);
       lamp.position.set(s * 0.92, 1.85, 1.05);
-      g.add(lamp);
-      if (s === 1) {
-        const glow = new THREE.Mesh(new THREE.BoxGeometry(0.13, 0.2, 0.13), this.matLampFlame);
-        glow.position.set(s * 0.92, 1.85, 1.05);
-        g.add(glow);
-      }
+      const glow = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.21, 0.14), this.matLampFlame);
+      glow.position.set(s * 0.92, 1.85, 1.05);
+      g.add(lamp, glow);
     }
 
-    // 4 Spoked Victorian Wooden Wheels with Iron Tires
     const wheelSpecs: [number, number, number][] = [
       [-1.02, 0.56, 1.12],
       [1.02, 0.56, 1.12],
@@ -620,13 +770,10 @@ export class VictorianDistrict {
     for (const [wx, wr, wz] of wheelSpecs) {
       const wheel = new THREE.Group();
       wheel.position.set(wx, wr, wz);
-      const rim = new THREE.Mesh(new THREE.TorusGeometry(wr, 0.055, 8, 20), this.matDarkIron);
+      const rim = new THREE.Mesh(new THREE.TorusGeometry(wr, 0.055, 8, 20), this.matBrass);
       rim.rotation.y = Math.PI / 2;
       rim.castShadow = true;
       wheel.add(rim);
-      const hub = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.11, 0.18, 10), this.matBrass);
-      hub.rotation.z = Math.PI / 2;
-      wheel.add(hub);
       for (let sp = 0; sp < 6; sp++) {
         const spoke = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.026, wr * 1.92, 5), this.matTimber);
         spoke.rotation.x = (sp / 6) * Math.PI;
@@ -636,7 +783,7 @@ export class VictorianDistrict {
     }
 
     this.group.add(g);
-    // Axis-aligned bounding collider approximated cleanly around carriage footprint
+    this.addContactShadow(x, 0, z, 3.6, 4.4);
     const sinA = Math.abs(Math.sin(yaw));
     const cosA = Math.abs(Math.cos(yaw));
     const bw = 2.1 * cosA + 3.5 * sinA;
@@ -644,40 +791,35 @@ export class VictorianDistrict {
     this.addBoxCollider(x, 1.25, z, bw, 2.4, bd, true, true);
   }
 
-  /**
-   * Builds a waist-high tactical cover barricade (oak crates + stone masonry blocks + iron banding).
-   */
   private buildCoverBarricade(
     x: number,
     y: number,
     z: number,
     width: number,
-    height = 1.22,
-    depth = 0.95,
+    height = 1.18,
+    depth = 0.92,
     kind: 'crate' | 'stone' = 'crate',
   ): void {
+    this.addContactShadow(x, y, z, width + 0.9, depth + 0.9);
     if (kind === 'stone') {
       this.addSolidBlock(x, y + height * 0.5, z, width, height, depth, this.matStone, { isCover: true });
-      const cap = new THREE.Mesh(new THREE.BoxGeometry(width + 0.16, 0.14, depth + 0.16), this.matStoneTrim);
+      const cap = new THREE.Mesh(new THREE.BoxGeometry(width + 0.2, 0.16, depth + 0.2), this.matStoneTrim);
       cap.position.set(x, y + height + 0.05, z);
       cap.castShadow = true;
       cap.receiveShadow = true;
       this.group.add(cap);
     } else {
-      // Main cargo crate
       this.addSolidBlock(x, y + height * 0.5, z, width, height, depth, this.matTimber, { isCover: true });
-      // Iron corner straps
       for (const sx of [-width * 0.44, width * 0.44]) {
-        const band = new THREE.Mesh(new THREE.BoxGeometry(0.08, height + 0.02, depth + 0.04), this.matDarkIron);
+        const band = new THREE.Mesh(new THREE.BoxGeometry(0.09, height + 0.02, depth + 0.05), this.matBrass);
         band.position.set(x + sx, y + height * 0.5, z);
         this.group.add(band);
       }
-      // Companion side crate for asymmetric silhouette
       if (width > 1.6) {
-        const smallH = height * 0.68;
+        const smallH = height * 0.66;
         const small = new THREE.Mesh(new THREE.BoxGeometry(0.85, smallH, 0.85), this.matTimber);
-        small.position.set(x + width * 0.5 + 0.32, y + smallH * 0.5, z + 0.25);
-        small.rotation.y = 0.22;
+        small.position.set(x + width * 0.5 + 0.34, y + smallH * 0.5, z + 0.24);
+        small.rotation.y = 0.24;
         small.castShadow = true;
         small.receiveShadow = true;
         this.group.add(small);
@@ -704,78 +846,105 @@ export class VictorianDistrict {
       rail.position.set(0, ry, 0);
       g.add(rail);
     }
-    for (const px of [-width * 0.5, width * 0.5]) {
-      const pier = new THREE.Mesh(new THREE.BoxGeometry(1.1, 4.4, 1.1), this.matStone);
-      pier.position.set(px, 2.2, 0);
-      pier.castShadow = true;
-      g.add(pier);
-    }
     this.group.add(g);
   }
 
-  private buildSector1Boulevard(): void {
-    // Rich 3D Victorian Gothic townhouses framing BOTH sides of Gaslamp Boulevard (z: +64 -> +16)
+  private buildSector1MarketBoulevard(): void {
+    // 3D Bath-Limestone Townhouses framing the Boulevard with shop awnings on West arcade!
     const facadeSpecs: [number, number, number][] = [
       [54, 16, 15.5],
       [38, 16, 17.5],
       [22, 15, 16.0],
     ];
     for (const [z, w, h] of facadeSpecs) {
-      this.buildVictorianTownhouse(-14.6, z, w, 6.8, h, 1);
-      this.buildVictorianTownhouse(14.6, z, w, 6.8, h + 0.8, -1);
+      this.buildVictorianTownhouse(-14.6, z, w, 6.8, h, 1, true);
+      this.buildVictorianTownhouse(14.6, z, w, 6.8, h + 0.8, -1, false);
     }
 
-    // Warm Victorian Street Gaslamps illuminating wet puddles along both curbs
-    this.buildGaslamp(-6.6, 0.2, 54, 0xff9a40, 17);
-    this.buildGaslamp(6.6, 0.2, 46, 0xff9a40, 17);
-    this.buildGaslamp(-6.6, 0.2, 34, 0xff9a40, 18);
-    this.buildGaslamp(6.6, 0.2, 24, 0xff9a40, 17);
+    // Royal Crimson & Gold Banners framing sightline down the boulevard!
+    this.buildRoyalBanner(-10.1, 8.8, 46, Math.PI / 2, 3.6);
+    this.buildRoyalBanner(10.1, 8.8, 46, -Math.PI / 2, 3.6);
+    this.buildRoyalBanner(-10.1, 8.8, 30, Math.PI / 2, 3.6);
+    this.buildRoyalBanner(10.1, 8.8, 30, -Math.PI / 2, 3.6);
 
-    // Tactical FPS Street Cover:
-    // 1. Player starting low stone balustrade cover
-    this.buildCoverBarricade(-3.2, 0, 52.5, 2.8, 1.18, 0.85, 'stone');
-    this.buildCoverBarricade(4.2, 0, 48.0, 2.2, 1.15, 0.9, 'crate');
+    // === EAST ELEVATED MARBLE BALCONY FLANKING DECK (y = 2.4m, x: +7.4..+10.8, z: +44..+24) ===
+    // Gives immediate early-level 3-lane vertical combat!
+    const balcY = 2.4;
+    const balcDeck = new THREE.Mesh(new THREE.BoxGeometry(3.6, 0.36, 19.5), this.matStoneTrim);
+    balcDeck.position.set(9.1, balcY - 0.18, 34.0);
+    balcDeck.castShadow = true;
+    balcDeck.receiveShadow = true;
+    this.group.add(balcDeck);
+    this.bulletBlockMeshes.push(balcDeck);
+    this.platforms.push({ minX: 7.2, maxX: 11.0, minZ: 24.2, maxZ: 43.8, yStart: balcY, yEnd: balcY });
 
-    // 2. Iconic Overturned Victorian Hackney Carriage in center-left of boulevard!
-    this.buildHackneyCarriage(-2.1, 38.5, 0.42, true);
-    this.addCoverPoint(-1.8, 0, 35.4, 1.5, 0.2, 0, 1, 0);
-    this.addCoverPoint(-4.6, 0, 37.8, -0.5, 1.2, 0.3, 1, 0);
+    // Waist-high carved stone parapet overlooking the carriage ambush below!
+    this.addSolidBlock(7.45, balcY + 0.52, 34.0, 0.36, 1.04, 18.8, this.matStoneTrim, { isCover: true });
+    for (const pz of [43, 34, 25]) {
+      this.addSolidBlock(7.5, balcY * 0.5, pz, 0.65, balcY, 0.65, this.matStone);
+    }
+    this.addCoverPoint(8.7, balcY, 31.0, -0.8, 0.4, -0.7, 0.7, 0);
 
-    // 3. East sidewalk crates & sandbag stone barricade
-    this.buildCoverBarricade(3.8, 0, 35.0, 2.6, 1.24, 0.95, 'crate');
-    this.addCoverPoint(3.6, 0, 33.4, -1.4, 0.1, 0, 1, 0);
+    // Clearly marked Crimson-Carpeted Marble Stairs climbing UP onto East Balcony (z: +50 -> +43.8)
+    // and descending at North end (z: +24.2 -> +18.8)!
+    this.buildStoneStaircase(9.1, 50.0, 43.8, 2.8, 0.24, balcY, 10, true);
+    this.buildStoneStaircase(9.1, 24.2, 18.8, 2.8, balcY, 0.24, 9, true);
+    this.buildFireBrazier(7.2, 0.24, 50.5);
 
-    // 4. Mid-street checkpoint barricades before the Viaduct
-    this.buildCoverBarricade(-4.2, 0, 25.5, 2.8, 1.25, 0.95, 'stone');
-    this.buildCoverBarricade(2.2, 0, 24.0, 2.6, 1.22, 0.95, 'crate');
-    this.addCoverPoint(-4.0, 0, 24.0, 1.5, 0.1, 0, 1, 0);
-    this.addCoverPoint(2.2, 0, 22.4, -1.4, 0.1, 0, 1, 0);
+    // West Covered Market Arcade Colonnade Posts (x = -7.3) creating a sheltered left flank route!
+    for (const cz of [48, 41, 34, 27]) {
+      const col = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.28, 3.6, 10), this.matStoneTrim);
+      col.position.set(-7.3, 1.95, cz);
+      col.castShadow = true;
+      this.group.add(col);
+      this.cylinderColliders.push({ x: -7.3, z: cz, radius: 0.34, minY: 0, maxY: 3.8, blocksBullets: true });
+    }
+
+    // Warm Street Gaslamps illuminating both curbs
+    this.buildGaslamp(-6.6, 0.24, 51, 0xffaa4c, 24);
+    this.buildGaslamp(6.6, 0.24, 42, 0xffaa4c, 24);
+    this.buildGaslamp(-6.6, 0.24, 32, 0xffaa4c, 26);
+    this.buildGaslamp(6.6, 0.24, 22, 0xffaa4c, 24);
+
+    // === IMMEDIATE READABLE STREET COVER (12m -> 28m ahead of spawn!) ===
+    // Low player entry stone planter cover (left & right with generous center sightline!)
+    this.buildCoverBarricade(-4.2, 0, 48.0, 2.5, 1.12, 0.85, 'stone');
+    this.buildCoverBarricade(3.8, 0, 47.0, 2.2, 1.12, 0.85, 'crate');
+
+    // Overturned Royal Black-and-Gold Hackney Carriage right at z = 41 (16m from spawn!)
+    this.buildHackneyCarriage(-1.8, 41.0, 0.42, true);
+    this.addCoverPoint(-1.5, 0, 38.0, 1.6, 0.2, 0, 1, 0);
+
+    // East crate barricade right at z = 37 (20m from spawn!)
+    this.buildCoverBarricade(3.4, 0, 37.5, 2.5, 1.18, 0.9, 'crate');
+    this.addCoverPoint(3.3, 0, 35.8, -1.4, 0.1, 0, 1, 0);
+
+    // Mid-avenue forward checkpoint barricades before Viaduct
+    this.buildCoverBarricade(-3.8, 0, 27.5, 2.6, 1.18, 0.9, 'stone');
+    this.buildCoverBarricade(2.2, 0, 26.0, 2.5, 1.18, 0.9, 'crate');
+    this.addCoverPoint(-3.6, 0, 25.8, 1.5, 0.1, 0, 1, 0);
+    this.addCoverPoint(2.2, 0, 24.4, -1.4, 0.1, 0, 1, 0);
   }
 
   private buildSector2ViaductBridge(): void {
-    // Flanking Gothic stone warehouses along viaduct approach (z: +14 -> -12)
-    this.buildVictorianTownhouse(-14.6, 6, 16, 6.8, 18.0, 1);
-    this.buildVictorianTownhouse(14.6, 6, 16, 6.8, 17.2, -1);
-    this.buildVictorianTownhouse(-14.6, -7, 13, 6.8, 15.5, 1);
-    this.buildVictorianTownhouse(14.6, -7, 13, 6.8, 16.0, -1);
+    this.buildVictorianTownhouse(-14.6, 6, 16, 6.8, 18.0, 1, false);
+    this.buildVictorianTownhouse(14.6, 6, 16, 6.8, 17.2, -1, false);
+    this.buildVictorianTownhouse(-14.6, -7, 13, 6.8, 15.5, 1, false);
+    this.buildVictorianTownhouse(14.6, -7, 13, 6.8, 16.0, -1, false);
 
-    // === GRAND 3D STONE VIADUCT OVERPASS BRIDGE AT z = +4 (Bridge deck y = 3.2m!) ===
+    // === GRAND 3-ARCH GOTHIC VIADUCT OVERPASS BRIDGE AT z = +4 (y = 3.2m) ===
     const deckY = 3.2;
     const bridgeZ = 4.0;
     const bridgeDepth = 6.2;
 
-    // 4 Massive Stone Arch Piers supporting the overpass (leaving wide carriage arch at x=-4..+4 + side arches!)
-    const pierXs = [-10.2, -4.4, 4.4, 10.2];
-    for (const px of pierXs) {
+    for (const px of [-10.2, -4.4, 4.4, 10.2]) {
       this.addSolidBlock(px, 1.65, bridgeZ, 1.55, 3.3, bridgeDepth, this.matStone);
-      // Molded stone pier plinth & capital
-      const cap = new THREE.Mesh(new THREE.BoxGeometry(1.85, 0.35, bridgeDepth + 0.3), this.matStoneTrim);
+      const cap = new THREE.Mesh(new THREE.BoxGeometry(1.88, 0.36, bridgeDepth + 0.3), this.matStoneTrim);
       cap.position.set(px, 3.1, bridgeZ);
       this.group.add(cap);
     }
 
-    // Bridge road deck slab (y = 2.85 .. 3.25)
-    const deck = new THREE.Mesh(new THREE.BoxGeometry(22.4, 0.42, bridgeDepth), this.matStone);
+    const deck = new THREE.Mesh(new THREE.BoxGeometry(22.4, 0.42, bridgeDepth), this.matStoneTrim);
     deck.position.set(0, deckY - 0.21, bridgeZ);
     deck.castShadow = true;
     deck.receiveShadow = true;
@@ -791,54 +960,51 @@ export class VictorianDistrict {
       yEnd: deckY,
     });
 
-    // Sculpted Gothic Stone Arch Rib rings beneath the bridge spans (central + side arches)
-    for (const [ax, radius] of [
-      [0, 3.7],
-      [-7.3, 2.2],
-      [7.3, 2.2],
+    // Load-bearing stone arch ribs seated cleanly underneath the y=3.2m bridge deck!
+    for (const [ax, radius, springY] of [
+      [0, 2.9, 0.0],
+      [-7.3, 1.95, 0.85],
+      [7.3, 1.95, 0.85],
     ]) {
       for (const az of [bridgeZ - bridgeDepth * 0.46, bridgeZ + bridgeDepth * 0.46]) {
-        const arch = new THREE.Mesh(
-          new THREE.TorusGeometry(radius, 0.28, 8, 22, Math.PI),
-          this.matStoneTrim,
-        );
-        arch.position.set(ax, 1.0, az);
+        const arch = new THREE.Mesh(new THREE.TorusGeometry(radius, 0.28, 8, 22, Math.PI), this.matStoneTrim);
+        arch.position.set(ax, springY, az);
         arch.castShadow = true;
         this.group.add(arch);
       }
     }
 
-    // Bridge Tactical Parapet Balustrade Walls (height 1.08m — crisp waist-high cover on bridge!)
-    // South parapet (z = +7.0) with break on East staircase landing (x = 7.2..10.2)
-    this.addSolidBlock(-2.0, deckY + 0.54, bridgeZ + bridgeDepth * 0.5 - 0.22, 16.5, 1.08, 0.42, this.matStone, {
+    // Iconic Royal Crimson Banners draped from the Viaduct Overpass!
+    this.buildRoyalBanner(-4.4, 3.6, bridgeZ + 3.25, 0, 2.6);
+    this.buildRoyalBanner(4.4, 3.6, bridgeZ + 3.25, 0, 2.6);
+
+    // Bridge Tactical Parapet Walls (waist-high cover on bridge!)
+    this.addSolidBlock(-2.0, deckY + 0.54, bridgeZ + bridgeDepth * 0.5 - 0.22, 16.5, 1.08, 0.42, this.matStoneTrim, {
       isCover: true,
     });
-    // North parapet (z = +1.0) with break on West descent stairs (x = -10.2..-7.2)
-    this.addSolidBlock(2.0, deckY + 0.54, bridgeZ - bridgeDepth * 0.5 + 0.22, 16.5, 1.08, 0.42, this.matStone, {
+    this.addSolidBlock(2.0, deckY + 0.54, bridgeZ - bridgeDepth * 0.5 + 0.22, 16.5, 1.08, 0.42, this.matStoneTrim, {
       isCover: true,
     });
 
-    // Cover positions on top of the Overpass Bridge!
     this.addCoverPoint(-1.8, deckY, bridgeZ + 1.8, 0, 0.4, 0, 1, 1);
     this.addCoverPoint(2.4, deckY, bridgeZ + 1.8, 0, 0.4, 0, 1, 1);
 
-    // === EAST WALKABLE STONE STAIRCASE (z: +16.2 -> +7.1 climbs y: 0.2 -> 3.2m!) ===
-    this.buildStoneStaircase(8.9, 16.2, 7.1, 2.6, 0.2, deckY, 14);
+    // Crimson-Carpeted Broad Stone Staircases UP (East) & DOWN (West) + Fire Braziers marking entry!
+    this.buildStoneStaircase(8.9, 16.2, 7.1, 2.6, 0.24, deckY, 14, true);
+    this.buildStoneStaircase(-8.9, 0.9, -8.2, 2.6, deckY, 0.24, 14, true);
+    this.buildFireBrazier(7.2, 0.24, 16.8);
+    this.buildFireBrazier(-7.2, 0.24, -8.8);
 
-    // === WEST WALKABLE DESCENT STAIRCASE (z: +0.9 -> -8.2 descends y: 3.2 -> 0.2m!) ===
-    this.buildStoneStaircase(-8.9, 0.9, -8.2, 2.6, deckY, 0.2, 14);
+    this.buildGaslamp(-3.6, deckY, bridgeZ + 2.6, 0xffb258, 22);
+    this.buildGaslamp(3.6, deckY, bridgeZ + 2.6, 0xffb258, 22);
+    this.buildGaslamp(-5.6, 0.24, -3.5, 0xffa64a, 24);
+    this.buildGaslamp(5.6, 0.24, -9.5, 0xffa64a, 24);
 
-    // Gaslamps flanking the Viaduct Bridge deck & road checkpoint below
-    this.buildGaslamp(-3.6, deckY, bridgeZ + 2.6, 0xffaa4c, 16);
-    this.buildGaslamp(3.6, deckY, bridgeZ + 2.6, 0xffaa4c, 16);
-    this.buildGaslamp(-5.6, 0.2, -3.5, 0xff9a40, 16);
-    this.buildGaslamp(5.6, 0.2, -9.5, 0xff9a40, 17);
-
-    // Street-level checkpoint cover under and north of the Viaduct
-    this.buildCoverBarricade(-1.8, 0, 9.2, 2.5, 1.2, 0.9, 'stone');
-    this.buildCoverBarricade(2.4, 0, -2.5, 2.8, 1.24, 0.95, 'crate');
-    this.buildCoverBarricade(-3.4, 0, -8.5, 2.6, 1.2, 0.9, 'stone');
-    this.addCoverPoint(-1.8, 0, 7.6, 1.4, 0, 0, 1, 1);
+    // Street-level checkpoint cover under and north of Viaduct
+    this.buildCoverBarricade(-1.8, 0, 10.5, 2.5, 1.18, 0.9, 'stone');
+    this.buildCoverBarricade(2.4, 0, -2.5, 2.7, 1.2, 0.92, 'crate');
+    this.buildCoverBarricade(-3.4, 0, -8.5, 2.5, 1.18, 0.9, 'stone');
+    this.addCoverPoint(-1.8, 0, 8.8, 1.4, 0, 0, 1, 1);
     this.addCoverPoint(2.2, 0, -4.1, -1.4, 0, 0, 1, 1);
     this.addCoverPoint(-3.2, 0, -10.1, 1.4, 0, 0, 1, 1);
   }
@@ -851,6 +1017,7 @@ export class VictorianDistrict {
     yStart: number,
     yEnd: number,
     steps: number,
+    crimsonRunner = false,
   ): void {
     const minZ = Math.min(zStart, zEnd);
     const maxZ = Math.max(zStart, zEnd);
@@ -869,64 +1036,55 @@ export class VictorianDistrict {
       stepMesh.receiveShadow = true;
       this.group.add(stepMesh);
       this.bulletBlockMeshes.push(stepMesh);
+
+      if (crimsonRunner) {
+        const runner = new THREE.Mesh(
+          new THREE.BoxGeometry(width * 0.48, 0.035, Math.abs(dz) + 0.04),
+          this.matCarpet,
+        );
+        runner.position.set(cx, sy + 0.015, sz);
+        runner.receiveShadow = true;
+        this.group.add(runner);
+      }
     }
 
-    // Inner side stone handrail balustrade so staircase looks genuinely architectural
-    const innerSide = cx > 0 ? -1 : 1;
-    const railX = cx + innerSide * (width * 0.5 + 0.14);
-    const midY = (yStart + yEnd) * 0.5 + 0.55;
-    const slopeLen = Math.hypot(zEnd - zStart, yEnd - yStart);
-    const rail = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.9, slopeLen), this.matStone);
-    rail.position.set(railX, midY, (zStart + zEnd) * 0.5);
-    rail.rotation.x = Math.atan2(yEnd - yStart, -(zEnd - zStart));
-    rail.castShadow = true;
-    this.group.add(rail);
-
-    // Smooth continuous ramp platform for butter-smooth FPS stair climbing (zero jitter!)
     this.platforms.push({
       minX: cx - width * 0.5 - 0.1,
       maxX: cx + width * 0.5 + 0.1,
       minZ,
       maxZ,
-      yStart: zStart > zEnd ? yStart : yEnd, // height at maxZ
-      yEnd: zStart > zEnd ? yEnd : yStart, // height at minZ
+      yStart: zStart > zEnd ? yStart : yEnd,
+      yEnd: zStart > zEnd ? yEnd : yStart,
       rampAxis: 'z',
     });
   }
 
-  private buildSector3CloisterCourtyard(): void {
-    // Widened wet cobblestone courtyard floor (x: -18 .. +18, z: -12 .. -46)
-    // South flanking walls closing the transition from the street into the wider courtyard
+  private buildSector3FountainCourtyard(): void {
     this.addSolidBlock(-14.5, 5.5, -13.5, 7.2, 11, 1.4, this.matStone);
     this.addSolidBlock(14.5, 5.5, -13.5, 7.2, 11, 1.4, this.matStone);
 
-    // Outer courtyard boundary Gothic walls & townhouses (x = ±18.5)
-    this.buildVictorianTownhouse(-21.2, -22, 18, 6.4, 15.5, 1);
-    this.buildVictorianTownhouse(-21.2, -39, 17, 6.4, 16.5, 1);
-    this.buildVictorianTownhouse(21.2, -22, 18, 6.4, 15.5, -1);
-    this.buildVictorianTownhouse(21.2, -39, 17, 6.4, 16.5, -1);
+    this.buildVictorianTownhouse(-21.2, -22, 18, 6.4, 15.5, 1, false);
+    this.buildVictorianTownhouse(-21.2, -39, 17, 6.4, 16.5, 1, false);
+    this.buildVictorianTownhouse(21.2, -22, 18, 6.4, 15.5, -1, false);
+    this.buildVictorianTownhouse(21.2, -39, 17, 6.4, 16.5, -1, false);
 
-    // Covered Flanking Gothic Stone Cloister Colonnades (x = ±12.2, z = -16 .. -40)
+    // Covered Flanking Gothic Stone Cloister Colonnades (x = ±12.2)
     for (const side of [-1, 1]) {
       const colX = side * 12.2;
-      // Overhead stone roof slab covering the flanking arcade walkway
-      const arcadeRoof = new THREE.Mesh(new THREE.BoxGeometry(6.2, 0.65, 28), this.matStone);
+      const arcadeRoof = new THREE.Mesh(new THREE.BoxGeometry(6.2, 0.65, 28), this.matStoneTrim);
       arcadeRoof.position.set(side * 15.0, 5.6, -28);
       arcadeRoof.castShadow = true;
       arcadeRoof.receiveShadow = true;
       this.group.add(arcadeRoof);
 
-      // Sloped slate roof eaves facing the courtyard
       const eaves = new THREE.Mesh(new THREE.BoxGeometry(6.4, 0.35, 28.4), this.matSlateRoof);
       eaves.position.set(side * 14.8, 6.25, -28);
       eaves.rotation.z = side * 0.22;
       this.group.add(eaves);
 
       for (let z = -17; z >= -38; z -= 5.25) {
-        // Fluted carved stone column + stepped plinth + carved capital (NO primitive bare cylinder!)
         const plinth = new THREE.Mesh(new THREE.BoxGeometry(1.15, 0.65, 1.15), this.matStoneTrim);
         plinth.position.set(colX, 0.325, z);
-        plinth.castShadow = true;
         this.group.add(plinth);
 
         const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.36, 0.42, 4.4, 12), this.matStone);
@@ -942,85 +1100,66 @@ export class VictorianDistrict {
 
         this.cylinderColliders.push({ x: colX, z, radius: 0.56, minY: 0, maxY: 5.5, blocksBullets: true });
 
-        // Pointed stone arch spanning between columns
         if (z > -38) {
-          const arch = new THREE.Mesh(new THREE.TorusGeometry(2.6, 0.22, 7, 18, Math.PI), this.matStoneTrim);
+          const arch = new THREE.Mesh(new THREE.TorusGeometry(2.6, 0.24, 7, 18, Math.PI), this.matStoneTrim);
           arch.rotation.y = Math.PI / 2;
           arch.position.set(colX, 3.0, z - 2.625);
           this.group.add(arch);
         }
       }
 
-      // Flanking cover inside cloisters
       this.addCoverPoint(colX + side * 1.6, 0, -24.5, -side * 1.4, 0.6, -side, 0.8, 2);
       this.addCoverPoint(colX + side * 1.6, 0, -34.5, -side * 1.4, 0.6, -side, 0.8, 2);
     }
 
-    // === CENTERPIECE: GROUNDED WEATHERED DARK-STONE VICTORIAN OCTAGONAL FOUNTAIN (z = -27) ===
+    // === GRAND TWO-TIER PALE LIMESTONE FOUNTAIN AT CENTER (z = -27) ===
     const fz = -27.0;
-    const basinOuter = new THREE.Mesh(new THREE.CylinderGeometry(3.4, 3.7, 0.92, 8), this.matStone);
-    basinOuter.position.set(0, 0.46, fz);
+    const basinOuter = new THREE.Mesh(new THREE.CylinderGeometry(3.4, 3.7, 0.94, 8), this.matStoneTrim);
+    basinOuter.position.set(0, 0.47, fz);
     basinOuter.castShadow = true;
     basinOuter.receiveShadow = true;
     this.group.add(basinOuter);
     this.bulletBlockMeshes.push(basinOuter);
+    this.addContactShadow(0, 0, fz, 8.6, 8.6);
 
-    const basinRim = new THREE.Mesh(new THREE.TorusGeometry(3.42, 0.22, 8, 8), this.matStoneTrim);
-    basinRim.rotation.x = Math.PI / 2;
-    basinRim.rotation.z = Math.PI / 8;
-    basinRim.position.set(0, 0.94, fz);
-    this.group.add(basinRim);
-
-    // Dark mirror-wet rainwater surface reflecting moonlit sky!
     const waterDisc = new THREE.Mesh(
       new THREE.CircleGeometry(3.25, 16),
-      new THREE.MeshStandardMaterial({
-        color: 0x0b1520,
-        roughness: 0.05,
-        metalness: 0.15,
-        envMapIntensity: 1.85,
-      }),
+      new THREE.MeshStandardMaterial({ color: 0x3b607a, roughness: 0.06, metalness: 0.15, envMapIntensity: 1.65 }),
     );
     waterDisc.rotation.x = -Math.PI / 2;
-    waterDisc.position.set(0, 0.82, fz);
+    waterDisc.position.set(0, 0.84, fz);
     this.group.add(waterDisc);
 
-    // Tiered carved Gothic stone pedestal + upper bowl + bronze finial
-    const ped1 = new THREE.Mesh(new THREE.CylinderGeometry(0.68, 0.92, 1.9, 8), this.matStone);
+    const ped1 = new THREE.Mesh(new THREE.CylinderGeometry(0.68, 0.92, 1.9, 8), this.matStoneTrim);
     ped1.position.set(0, 1.55, fz);
     ped1.castShadow = true;
-    this.group.add(ped1);
     const bowl2 = new THREE.Mesh(new THREE.CylinderGeometry(1.55, 0.65, 0.55, 8), this.matStoneTrim);
     bowl2.position.set(0, 2.62, fz);
-    bowl2.castShadow = true;
-    this.group.add(bowl2);
-    const spire = new THREE.Mesh(new THREE.ConeGeometry(0.32, 1.45, 8), this.matDarkIron);
+    const spire = new THREE.Mesh(new THREE.ConeGeometry(0.32, 1.45, 8), this.matBrass);
     spire.position.set(0, 3.6, fz);
-    this.group.add(spire);
-
+    this.group.add(ped1, bowl2, spire);
     this.cylinderColliders.push({ x: 0, z: fz, radius: 3.7, minY: 0, maxY: 1.05, blocksBullets: true });
 
-    // Courtyard tactical cover & gaslamps
+    // Courtyard cover & landmarks
     this.buildHackneyCarriage(6.4, -20.5, -0.65, false);
-    this.buildCoverBarricade(-6.2, 0, -21.5, 2.8, 1.2, 0.95, 'stone');
-    this.buildCoverBarricade(-5.4, 0, -34.5, 2.6, 1.22, 0.95, 'crate');
-    this.buildCoverBarricade(5.4, 0, -34.5, 2.6, 1.22, 0.95, 'stone');
+    this.buildCoverBarricade(-6.2, 0, -21.5, 2.8, 1.18, 0.92, 'stone');
+    this.buildCoverBarricade(-5.4, 0, -34.5, 2.6, 1.18, 0.92, 'crate');
+    this.buildCoverBarricade(5.4, 0, -34.5, 2.6, 1.18, 0.92, 'stone');
     this.addCoverPoint(-6.0, 0, -23.0, 1.4, 0, 0, 1, 2);
     this.addCoverPoint(5.8, 0, -23.2, -1.4, 0, 0, 1, 2);
     this.addCoverPoint(-5.2, 0, -36.0, 1.4, 0, 0, 1, 2);
     this.addCoverPoint(5.2, 0, -36.0, -1.4, 0, 0, 1, 2);
 
-    this.buildGaslamp(-9.5, 0, -18, 0xff9a40, 18);
-    this.buildGaslamp(9.5, 0, -18, 0xff9a40, 18);
-    this.buildGaslamp(-9.5, 0, -35, 0xff9a40, 18);
-    this.buildGaslamp(9.5, 0, -35, 0xff9a40, 18);
+    this.buildGaslamp(-9.5, 0, -18, 0xffaa4c, 26);
+    this.buildGaslamp(9.5, 0, -18, 0xffaa4c, 26);
+    this.buildGaslamp(-9.5, 0, -35, 0xffaa4c, 26);
+    this.buildGaslamp(9.5, 0, -35, 0xffaa4c, 26);
 
-    // === GRAND CATHEDRAL STONE STEPS (z: -39.5 -> -45.5 climbs y: 0 -> 2.0m!) ===
-    this.buildStoneStaircase(0, -39.5, -45.5, 11.2, 0.0, 2.0, 10);
-    // Flanking step balustrades
+    // Sweeping Crimson-Carpeted Grand Cathedral Steps flanked by flaming Golden Fire Braziers!
+    this.buildStoneStaircase(0, -39.0, -45.5, 11.4, 0.0, 2.0, 10, true);
     for (const sx of [-6.0, 6.0]) {
-      this.addSolidBlock(sx, 1.2, -42.5, 0.95, 2.4, 6.4, this.matStone);
-      this.buildGaslamp(sx, 2.4, -40.2, 0xffaa4c, 18);
+      this.addSolidBlock(sx, 1.15, -42.2, 0.95, 2.3, 6.6, this.matStoneTrim);
+      this.buildFireBrazier(sx, 2.3, -40.2);
     }
   }
 
@@ -1032,12 +1171,17 @@ export class VictorianDistrict {
     const naveLen = 28.5;
     const wallH = 15.5;
 
-    // Cathedral stone landing + interior nave floor (y = 2.0m!)
     const floor = new THREE.Mesh(new THREE.BoxGeometry(naveW + 2, 2.0, naveLen + 2), this.matCathedralFloor);
     floor.position.set(0, floorY - 1.0, (frontZ + backZ) * 0.5);
     floor.receiveShadow = true;
     this.group.add(floor);
     this.bulletBlockMeshes.push(floor);
+
+    // Royal Crimson Nave Aisle Carpet leading straight to the High Altar Dais!
+    const aisleCarpet = new THREE.Mesh(new THREE.BoxGeometry(3.8, 0.03, 25.0), this.matCarpet);
+    aisleCarpet.position.set(0, floorY + 0.015, -58.5);
+    aisleCarpet.receiveShadow = true;
+    this.group.add(aisleCarpet);
 
     this.platforms.push({
       minX: -naveW * 0.5,
@@ -1048,19 +1192,15 @@ export class VictorianDistrict {
       yEnd: floorY,
     });
 
-    // === TOWERING TWIN-SPIRE GOTHIC CATHEDRAL WEST FRONT (at z = -46) ===
-    // Left & right monumental walls leaving a wide 6.8m open gothic portal archway in center!
+    // Monumental Twin-Spire Cathedral West Front
     this.addSolidBlock(-7.6, floorY + wallH * 0.5, frontZ, 8.4, wallH, 2.2, this.matStone);
     this.addSolidBlock(7.6, floorY + wallH * 0.5, frontZ, 8.4, wallH, 2.2, this.matStone);
-    // Upper lintel facade above the grand portal
     this.addSolidBlock(0, floorY + 11.0, frontZ, 7.6, 9.2, 2.2, this.matStone);
 
-    // Sculpted Gothic pointed portal arch trim
-    const portalArch = new THREE.Mesh(new THREE.TorusGeometry(3.45, 0.38, 10, 24, Math.PI), this.matStoneTrim);
+    const portalArch = new THREE.Mesh(new THREE.TorusGeometry(3.45, 0.4, 10, 24, Math.PI), this.matStoneTrim);
     portalArch.position.set(0, floorY + 3.4, frontZ + 1.1);
     this.group.add(portalArch);
 
-    // Towering Twin Gothic Bell Towers + Steeple Spires rising 30m into the moonlit storm sky!
     for (const tx of [-9.4, 9.4]) {
       const tower = new THREE.Mesh(new THREE.BoxGeometry(5.2, 21.0, 5.2), this.matFacade);
       tower.position.set(tx, floorY + 10.5, frontZ - 0.6);
@@ -1068,86 +1208,89 @@ export class VictorianDistrict {
       tower.receiveShadow = true;
       this.group.add(tower);
 
-      const belfryCornice = new THREE.Mesh(new THREE.BoxGeometry(5.8, 0.7, 5.8), this.matStoneTrim);
-      belfryCornice.position.set(tx, floorY + 21.1, frontZ - 0.6);
-      this.group.add(belfryCornice);
-
       const steeple = new THREE.Mesh(new THREE.ConeGeometry(2.85, 11.5, 4), this.matSlateRoof);
       steeple.rotation.y = Math.PI / 4;
       steeple.position.set(tx, floorY + 27.1, frontZ - 0.6);
       steeple.castShadow = true;
       this.group.add(steeple);
 
-      const cross = new THREE.Mesh(new THREE.BoxGeometry(0.16, 1.8, 0.16), this.matBrass);
-      cross.position.set(tx, floorY + 33.4, frontZ - 0.6);
+      const cross = new THREE.Mesh(new THREE.BoxGeometry(0.18, 1.9, 0.18), this.matBrass);
+      cross.position.set(tx, floorY + 33.5, frontZ - 0.6);
       this.group.add(cross);
     }
 
-    // Photorealistic Glowing Gothic Rose Stained-Glass Window on the Cathedral Front & Back Apse!
+    // Glowing Rose Stained-Glass Windows
     const roseMat = new THREE.MeshStandardMaterial({
       map: this.pbr.stainedGlassMap,
       emissive: new THREE.Color(0xffffff),
       emissiveMap: this.pbr.stainedGlassEmissive,
-      emissiveIntensity: 1.65,
+      emissiveIntensity: 1.9,
       roughness: 0.25,
       metalness: 0.1,
     });
-    const frontRose = new THREE.Mesh(new THREE.CircleGeometry(3.2, 32), roseMat);
+    const frontRose = new THREE.Mesh(new THREE.CircleGeometry(3.3, 32), roseMat);
     frontRose.position.set(0, floorY + 11.4, frontZ + 1.15);
     this.group.add(frontRose);
 
-    const apseRose = new THREE.Mesh(new THREE.CircleGeometry(4.4, 32), roseMat);
+    const apseRose = new THREE.Mesh(new THREE.CircleGeometry(4.5, 32), roseMat);
     apseRose.position.set(0, floorY + 8.6, backZ + 0.65);
     this.group.add(apseRose);
 
-    // Diagonal Moonlight Volumetric Shaft streaming from the Apse Rose Window onto the Altar!
-    const roseRayMat = createVolumetricGodrayMaterial(0x7caeff, 0.14);
+    // Golden-Silver Volumetric Shaft streaming from the Apse Rose Window onto the Altar!
+    const roseRayMat = createVolumetricGodrayMaterial(0xffe0a8, 0.12);
     this.godrayMats.push(roseRayMat);
-    const roseRay = new THREE.Mesh(new THREE.CylinderGeometry(2.6, 5.8, 16, 20, 1, true), roseRayMat);
+    const roseRay = new THREE.Mesh(new THREE.CylinderGeometry(2.8, 6.2, 16, 20, 1, true), roseRayMat);
     roseRay.position.set(0, floorY + 5.2, backZ + 5.8);
     roseRay.rotation.x = 0.56;
     roseRay.raycast = () => {};
     this.group.add(roseRay);
 
-    // Interior Nave Walls, Vaulted Ceiling Ribs & Fluted Columns
     this.addSolidBlock(-naveW * 0.5 - 0.8, floorY + wallH * 0.5, (frontZ + backZ) * 0.5, 1.6, wallH, naveLen, this.matFacade);
     this.addSolidBlock(naveW * 0.5 + 0.8, floorY + wallH * 0.5, (frontZ + backZ) * 0.5, 1.6, wallH, naveLen, this.matFacade);
     this.addSolidBlock(0, floorY + wallH * 0.5, backZ - 0.6, naveW + 2, wallH, 1.4, this.matStone);
 
-    // Vaulted dark timber & stone ceiling
     const ceiling = new THREE.Mesh(new THREE.BoxGeometry(naveW + 2, 0.9, naveLen + 2), this.matStone);
     ceiling.position.set(0, floorY + wallH, (frontZ + backZ) * 0.5);
     this.group.add(ceiling);
 
     for (let z = -51; z >= -69; z -= 6) {
-      // Ribbed gothic ceiling transverse arch
-      const vaultRib = new THREE.Mesh(new THREE.TorusGeometry(naveW * 0.46, 0.36, 8, 22, Math.PI), this.matStoneTrim);
-      vaultRib.position.set(0, floorY + wallH - 9.8, z);
+      // Gothic transverse vault rib springing cleanly FROM the fluted column capitals (x = ±7.2)!
+      const vaultRib = new THREE.Mesh(new THREE.TorusGeometry(7.2, 0.34, 8, 24, Math.PI), this.matStoneTrim);
+      vaultRib.position.set(0, floorY + 8.0, z);
       this.group.add(vaultRib);
 
       for (const side of [-1, 1]) {
         const px = side * 7.2;
-        const col = new THREE.Mesh(new THREE.CylinderGeometry(0.46, 0.54, wallH - 1.5, 12), this.matStone);
-        col.position.set(px, floorY + (wallH - 1.5) * 0.5, z);
+        const plinth = new THREE.Mesh(new THREE.BoxGeometry(1.3, 0.65, 1.3), this.matStoneTrim);
+        plinth.position.set(px, floorY + 0.325, z);
+        this.group.add(plinth);
+
+        const col = new THREE.Mesh(new THREE.CylinderGeometry(0.46, 0.54, wallH - 1.2, 12), this.matStoneTrim);
+        col.position.set(px, floorY + (wallH - 1.2) * 0.5, z);
         col.castShadow = true;
         col.receiveShadow = true;
         this.group.add(col);
         this.bulletBlockMeshes.push(col);
+
+        const cap = new THREE.Mesh(new THREE.BoxGeometry(1.35, 0.45, 1.35), this.matStoneTrim);
+        cap.position.set(px, floorY + 8.0, z);
+        this.group.add(cap);
+
         this.cylinderColliders.push({ x: px, z, radius: 0.62, minY: floorY, maxY: floorY + wallH, blocksBullets: true });
       }
     }
 
-    // Tactical Aged-Oak Cathedral Pews arranged as authentic waist-high indoor FPS cover!
+    // Sculpted Gothic Dark-Oak Cathedral Pews (real bench seat, angled backrest & carved finial ends!)
     for (const pz of [-53.5, -58.5, -63.5]) {
       for (const side of [-1, 1]) {
-        this.buildCoverBarricade(side * 3.8, floorY, pz, 3.8, 1.12, 0.72, 'crate');
-        this.addCoverPoint(side * 3.8, floorY, pz - 1.15, -side * 1.4, 0, 0, 1, 3);
+        this.buildCathedralPew(side * 3.85, floorY, pz, 3.9);
+        this.addCoverPoint(side * 3.85, floorY, pz - 1.1, -side * 1.4, 0, 0, 1, 3);
       }
     }
 
-    // Elevated Sanctum Altar Dais (z = -69.5 .. -73.5, y = 2.55m)
-    const dais = new THREE.Mesh(new THREE.BoxGeometry(10.5, 0.55, 4.5), this.matStoneTrim);
-    dais.position.set(0, floorY + 0.275, -71.2);
+    // Raised High Altar Dais
+    const dais = new THREE.Mesh(new THREE.BoxGeometry(10.5, 0.58, 4.6), this.matStoneTrim);
+    dais.position.set(0, floorY + 0.29, -71.2);
     dais.receiveShadow = true;
     this.group.add(dais);
     this.platforms.push({
@@ -1155,21 +1298,133 @@ export class VictorianDistrict {
       maxX: 5.25,
       minZ: -73.5,
       maxZ: -68.9,
-      yStart: floorY + 0.55,
-      yEnd: floorY + 0.55,
+      yStart: floorY + 0.58,
+      yEnd: floorY + 0.58,
     });
 
-    // Warm Nave Candelabra Lanterns
-    this.buildGaslamp(-6.2, floorY, -52, 0xffaa4a, 16);
-    this.buildGaslamp(6.2, floorY, -52, 0xffaa4a, 16);
-    this.buildGaslamp(-6.2, floorY, -65, 0xffaa4a, 17);
-    this.buildGaslamp(6.2, floorY, -65, 0xffaa4a, 17);
+    // Bright Warm Cathedral Nave Braziers & Candelabra
+    this.buildFireBrazier(-5.6, floorY, -51.5);
+    this.buildFireBrazier(5.6, floorY, -51.5);
+    this.buildFireBrazier(-5.6, floorY, -65.5);
+    this.buildFireBrazier(5.6, floorY, -65.5);
+    this.buildRoyalBanner(-6.6, floorY + 7.2, -57, Math.PI / 2, 4.2);
+    this.buildRoyalBanner(6.6, floorY + 7.2, -57, -Math.PI / 2, 4.2);
+  }
+
+  private buildCathedralPew(x: number, y: number, z: number, width: number): void {
+    const g = new THREE.Group();
+    g.position.set(x, y, z);
+
+    // Bench seat slab
+    const seat = new THREE.Mesh(new THREE.BoxGeometry(width, 0.08, 0.56), this.matTimber);
+    seat.position.set(0, 0.48, 0.05);
+    seat.castShadow = true;
+    seat.receiveShadow = true;
+    g.add(seat);
+
+    // Angled Gothic carved backrest (waist-high FPS cover!)
+    const back = new THREE.Mesh(new THREE.BoxGeometry(width, 0.68, 0.1), this.matTimber);
+    back.position.set(0, 0.82, 0.28);
+    back.rotation.x = 0.14;
+    back.castShadow = true;
+    back.receiveShadow = true;
+    g.add(back);
+    this.bulletBlockMeshes.push(back);
+
+    // Top molding rail along backrest
+    const rail = new THREE.Mesh(new THREE.BoxGeometry(width + 0.08, 0.075, 0.14), this.matBrass);
+    rail.position.set(0, 1.15, 0.32);
+    g.add(rail);
+
+    // Lower front modesty panel + carved Gothic end cheeks with spire finials
+    const front = new THREE.Mesh(new THREE.BoxGeometry(width - 0.12, 0.46, 0.08), this.matTimber);
+    front.position.set(0, 0.23, 0.26);
+    g.add(front);
+    this.bulletBlockMeshes.push(front);
+
+    for (const sx of [-width * 0.5, width * 0.5]) {
+      const cheek = new THREE.Mesh(new THREE.BoxGeometry(0.14, 1.14, 0.68), this.matTimber);
+      cheek.position.set(sx, 0.57, 0.05);
+      cheek.castShadow = true;
+      g.add(cheek);
+
+      const finial = new THREE.Mesh(new THREE.ConeGeometry(0.08, 0.24, 4), this.matBrass);
+      finial.position.set(sx, 1.24, 0.26);
+      g.add(finial);
+    }
+
+    this.group.add(g);
+    this.addContactShadow(x, y, z, width + 0.6, 1.2);
+    this.addBoxCollider(x, y + 0.58, z + 0.06, width + 0.15, 1.16, 0.72, true, true);
   }
 
   /**
-   * Batches static non-collider architectural meshes by identical material & shadow flags
-   * so ~500 rich 3D Victorian moldings, railings, arches & spires draw in ~18 crisp WebGL calls!
+   * Places gleaming Crimson & Brass Explosive Silverium Fuel Canisters beside enemy ambush cover!
    */
+  private buildInteractiveCanisters(): void {
+    const spots: [number, number, number][] = [
+      [1.8, 0, 38.2], // Right beside Sector 1 street barricade!
+      [-2.2, 0, 26.8], // Sector 1 forward choke!
+      [0.4, 3.2, 5.2], // Top of Sector 2 Viaduct Overpass!
+      [1.2, 0, -3.2], // Sector 2 under-viaduct checkpoint!
+      [-4.2, 0, -22.2], // Sector 3 Courtyard left cover!
+      [4.2, 0, -35.0], // Sector 3 Courtyard steps guard!
+      [-2.1, 2.0, -58.8], // Sector 4 Cathedral pews!
+    ];
+
+    const bodyMat = new THREE.MeshStandardMaterial({
+      color: 0xb8242e,
+      roughness: 0.32,
+      metalness: 0.45,
+      emissive: 0x5c1218,
+      emissiveIntensity: 0.55,
+    });
+
+    for (const [cx, cy, cz] of spots) {
+      const id = this.nextCanisterId++;
+      const g = new THREE.Group();
+      g.position.set(cx, cy, cz);
+
+      const body = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.34, 0.96, 14), bodyMat);
+      body.position.y = 0.48;
+      body.castShadow = true;
+      g.add(body);
+
+      for (const ry of [0.22, 0.74]) {
+        const ring = new THREE.Mesh(new THREE.TorusGeometry(0.335, 0.032, 8, 16), this.matBrass);
+        ring.rotation.x = Math.PI / 2;
+        ring.position.y = ry;
+        g.add(ring);
+      }
+
+      const cap = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.16, 0.14, 10), this.matBrass);
+      cap.position.y = 1.02;
+      g.add(cap);
+
+      const hitMesh = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.45, 0.45, 1.15, 10),
+        new THREE.MeshBasicMaterial({ visible: false }),
+      );
+      hitMesh.position.y = 0.55;
+      hitMesh.userData.canisterId = id;
+      g.add(hitMesh);
+
+      this.group.add(g);
+      this.canisters.push({ id, group: g, hitMesh, position: new THREE.Vector3(cx, cy + 0.55, cz), active: true });
+    }
+  }
+
+  public resetCanisters(): void {
+    for (const c of this.canisters) {
+      c.active = true;
+      c.group.visible = true;
+    }
+  }
+
+  public getActiveCanisterHitMeshes(): THREE.Object3D[] {
+    return this.canisters.filter((c) => c.active).map((c) => c.hitMesh);
+  }
+
   private batchStaticGeometry(): void {
     this.group.updateMatrixWorld(true);
     const protectedSet = new Set<THREE.Object3D>(this.bulletBlockMeshes);
@@ -1186,6 +1441,7 @@ export class VictorianDistrict {
     this.group.traverse((obj) => {
       if (!(obj instanceof THREE.Mesh)) return;
       if (protectedSet.has(obj)) return;
+      if (obj.name !== '') return; // Keep animated flames & banners standalone!
       if (Array.isArray(obj.material)) return;
       if (obj.material instanceof THREE.ShaderMaterial || obj.material.transparent) return;
 
@@ -1230,70 +1486,45 @@ export class VictorianDistrict {
     }
   }
 
-  private buildStreetSteamAndRain(): void {
-    // Low drifting Victorian midnight street fog wisps along the boulevard & courtyard
+  private buildAtmosphericMistAndLightRain(): void {
     const mistCoords: [number, number, number, number][] = [
-      [-4, 0.7, 45, 16],
-      [4, 0.8, 30, 18],
-      [0, 0.9, 12, 18],
-      [-5, 0.7, -22, 20],
-      [6, 0.8, -32, 20],
+      [-4, 0.7, 42, 16],
+      [4, 0.8, 24, 18],
+      [0, 0.9, -24, 22],
     ];
     for (const [mx, my, mz, ms] of mistCoords) {
       const mMat = createDriftingMistMaterial();
+      mMat.uniforms.uColor.value.setHex(0x6b7f9a);
+      mMat.uniforms.uOpacity.value = 0.08;
       this.mistMats.push(mMat);
       const plane = new THREE.Mesh(new THREE.PlaneGeometry(ms, ms), mMat);
       plane.rotation.x = -Math.PI / 2;
       plane.position.set(mx, my, mz);
       plane.raycast = () => {};
       this.group.add(plane);
-      this.mistMeshes.push(plane);
     }
 
-    // Delicate, subtle translucent rain streaks localized smoothly around the player (never thick grey lines!)
-    const rainCount = 420;
+    // Fine delicate twilight drizzle streaks
+    const rainCount = 300;
     this.rainPositions = new Float32Array(rainCount * 6);
     for (let i = 0; i < rainCount; i++) {
-      const rx = (Math.random() - 0.5) * 34;
+      const rx = (Math.random() - 0.5) * 32;
       const ry = Math.random() * 18;
-      const rz = 55 + (Math.random() - 0.5) * 34;
+      const rz = 50 + (Math.random() - 0.5) * 32;
       this.rainPositions[i * 6] = rx;
       this.rainPositions[i * 6 + 1] = ry;
       this.rainPositions[i * 6 + 2] = rz;
-      this.rainPositions[i * 6 + 3] = rx - 0.05;
-      this.rainPositions[i * 6 + 4] = ry - 0.62;
-      this.rainPositions[i * 6 + 5] = rz - 0.03;
+      this.rainPositions[i * 6 + 3] = rx - 0.04;
+      this.rainPositions[i * 6 + 4] = ry - 0.5;
+      this.rainPositions[i * 6 + 5] = rz - 0.02;
     }
     const rainGeo = new THREE.BufferGeometry();
     rainGeo.setAttribute('position', new THREE.BufferAttribute(this.rainPositions, 3));
-    const rainMat = new THREE.LineBasicMaterial({
-      color: 0x9eb8d6,
-      transparent: true,
-      opacity: 0.14,
-      depthWrite: false,
-    });
+    const rainMat = new THREE.LineBasicMaterial({ color: 0xc2d4ea, transparent: true, opacity: 0.14, depthWrite: false });
     this.rainLines = new THREE.LineSegments(rainGeo, rainMat);
     this.rainLines.frustumCulled = false;
     this.rainLines.raycast = () => {};
     this.group.add(this.rainLines);
-
-    // Subtle puddle splash rings
-    const ringGeo = new THREE.RingGeometry(0.04, 0.08, 12);
-    for (let i = 0; i < 16; i++) {
-      const rMat = new THREE.MeshBasicMaterial({
-        color: 0x9ec0e0,
-        transparent: true,
-        opacity: 0.25,
-        side: THREE.DoubleSide,
-        depthWrite: false,
-      });
-      const mesh = new THREE.Mesh(ringGeo, rMat);
-      mesh.rotation.x = -Math.PI / 2;
-      mesh.position.set((Math.random() - 0.5) * 14, 0.02, 50 + (Math.random() - 0.5) * 18);
-      mesh.raycast = () => {};
-      this.group.add(mesh);
-      this.rainRipples.push({ mesh, age: Math.random() * 0.8, maxAge: 0.55 + Math.random() * 0.35 });
-    }
   }
 
   private defineObjectivesAndSpawns(): void {
@@ -1301,8 +1532,8 @@ export class VictorianDistrict {
       {
         id: 0,
         code: 'OBJ 01',
-        title: '가스등 대로 돌파',
-        subtitle: '마차 바리케이드 매복 병력을 제압하고 전진하라',
+        title: '왕립 시장 대로 돌파',
+        subtitle: '전방 마차 매복조와 우측 2층 발코니 저격수를 제압하라',
         waypoint: new THREE.Vector3(0, 1.8, 22),
         sector: 0,
       },
@@ -1310,15 +1541,15 @@ export class VictorianDistrict {
         id: 1,
         code: 'OBJ 02',
         title: '석조 아치교 검문소 장악',
-        subtitle: '2층 석조 다리 저격수와 도로 검문소를 정리하라',
+        subtitle: '붉은 카펫 계단으로 2층 다리를 점령하거나 아치 하부를 돌파하라',
         waypoint: new THREE.Vector3(0, 4.2, -10),
         sector: 1,
       },
       {
         id: 2,
         code: 'OBJ 03',
-        title: '대성당 회랑 진격',
-        subtitle: '회랑 측면 우회조와 마당 수비대를 격파하라',
+        title: '대성당 분수 광장 진격',
+        subtitle: '회랑 측면 우회조를 소탕하고 대성당 계단으로 진입하라',
         waypoint: new THREE.Vector3(0, 2.5, -45),
         sector: 2,
       },
@@ -1332,24 +1563,24 @@ export class VictorianDistrict {
       },
     );
 
-    // Sector 0: Gaslamp Boulevard ambush squad
+    // Sector 0: Immediate visible 16m-32m ambush across Street + East 2nd-Floor Balcony!
     this.sectorSpawns.push(
-      { sector: 0, x: -1.8, y: 0, z: 35.2, archetype: 'gunman' },
-      { sector: 0, x: 3.6, y: 0, z: 33.4, archetype: 'gunman' },
-      { sector: 0, x: -4.0, y: 0, z: 24.0, archetype: 'rifleman' },
-      { sector: 0, x: 2.2, y: 0, z: 22.4, archetype: 'duelist' },
+      { sector: 0, x: -1.5, y: 0, z: 38.0, archetype: 'gunman' }, // 19m right behind Royal Carriage!
+      { sector: 0, x: 3.3, y: 0, z: 35.8, archetype: 'gunman' }, // 21m beside explosive fuel canister!
+      { sector: 0, x: 8.7, y: 2.4, z: 31.0, archetype: 'rifleman' }, // High-ground East Balcony marksman!
+      { sector: 0, x: -3.6, y: 0, z: 25.8, archetype: 'duelist' }, // Street flanker!
     );
 
-    // Sector 1: Viaduct Overpass (2-level vertical gunfight!)
+    // Sector 1: Viaduct Overpass 2-Level Gunfight
     this.sectorSpawns.push(
       { sector: 1, x: -1.8, y: 3.2, z: 5.8, archetype: 'rifleman' },
       { sector: 1, x: 2.4, y: 3.2, z: 5.8, archetype: 'gunman' },
-      { sector: 1, x: -1.8, y: 0, z: 7.6, archetype: 'enforcer' },
+      { sector: 1, x: -1.8, y: 0, z: 8.8, archetype: 'enforcer' },
       { sector: 1, x: 2.2, y: 0, z: -4.1, archetype: 'gunman' },
       { sector: 1, x: -3.2, y: 0, z: -10.1, archetype: 'rifleman' },
     );
 
-    // Sector 2: Cloister Courtyard & Cathedral Steps
+    // Sector 2: Fountain Courtyard & Cloisters
     this.sectorSpawns.push(
       { sector: 2, x: -6.0, y: 0, z: -23.0, archetype: 'gunman' },
       { sector: 2, x: 5.8, y: 0, z: -23.2, archetype: 'duelist' },
@@ -1364,15 +1595,10 @@ export class VictorianDistrict {
       { sector: 3, x: -3.8, y: 2.0, z: -54.6, archetype: 'gunman' },
       { sector: 3, x: 3.8, y: 2.0, z: -59.6, archetype: 'enforcer' },
       { sector: 3, x: -3.8, y: 2.0, z: -64.6, archetype: 'duelist' },
-      { sector: 3, x: 0, y: 2.55, z: -70.6, archetype: 'commander' },
+      { sector: 3, x: 0, y: 2.58, z: -70.6, archetype: 'commander' },
     );
   }
 
-  /**
-   * Computes smooth continuous walkable ground/stair/bridge/cathedral elevation at (x, z)
-   * respecting current vertical height so walking UNDER the viaduct bridge stays at y=0
-   * while climbing the East/West staircases smoothly steps onto the y=3.2m bridge deck!
-   */
   public getFloorHeightAt(x: number, z: number, currentFootY = 0): number {
     let bestY = 0;
     for (const p of this.platforms) {
@@ -1382,7 +1608,6 @@ export class VictorianDistrict {
           const t = THREE.MathUtils.clamp((p.maxZ - z) / (p.maxZ - p.minZ), 0, 1);
           py = THREE.MathUtils.lerp(p.yStart, p.yEnd, t);
         }
-        // Only snap up onto platforms within climbable step height (+0.95m), prevents snapping through bridge ceiling!
         if (py <= currentFootY + 0.95 && py > bestY) {
           bestY = py;
         }
@@ -1391,21 +1616,15 @@ export class VictorianDistrict {
     return bestY;
   }
 
-  /**
-   * Resolves horizontal circle collision against walls, buildings, carriages & cover at actor's current elevation!
-   */
   public resolveCircleCollision(pos: THREE.Vector3, radius: number, actorFootY = 0, actorHeight = 1.75): void {
-    // Hard mission corridor bounds
-    const maxAbsX = pos.z < -12 && pos.z > -46 ? 17.4 : pos.z <= -46 ? 10.6 : 10.7;
+    const maxAbsX = pos.z < -12 && pos.z > -46 ? 17.4 : pos.z <= -46 ? 10.6 : 10.8;
     pos.x = THREE.MathUtils.clamp(pos.x, -maxAbsX + radius, maxAbsX - radius);
-    pos.z = THREE.MathUtils.clamp(pos.z, -73.0 + radius, 64.5 - radius);
+    pos.z = THREE.MathUtils.clamp(pos.z, -73.0 + radius, 62.6 - radius);
 
     const actorTop = actorFootY + actorHeight;
 
     for (const b of this.boxColliders) {
-      // Skip boxes cleanly above or below our current floor level (e.g. overpass bridge vs street!)
-      if (b.maxY <= actorFootY + 0.32 || b.minY >= actorTop - 0.1) continue;
-
+      if (b.maxY <= actorFootY + 0.34 || b.minY >= actorTop - 0.1) continue;
       const closestX = THREE.MathUtils.clamp(pos.x, b.minX, b.maxX);
       const closestZ = THREE.MathUtils.clamp(pos.z, b.minZ, b.maxZ);
       const dx = pos.x - closestX;
@@ -1418,7 +1637,6 @@ export class VictorianDistrict {
           pos.x += (dx / dist) * push;
           pos.z += (dz / dist) * push;
         } else {
-          // Inside box: push along shallowest axis
           const dl = Math.abs(pos.x - b.minX);
           const dr = Math.abs(b.maxX - pos.x);
           const dn = Math.abs(pos.z - b.minZ);
@@ -1433,7 +1651,7 @@ export class VictorianDistrict {
     }
 
     for (const c of this.cylinderColliders) {
-      if (c.maxY <= actorFootY + 0.32 || c.minY >= actorTop - 0.1) continue;
+      if (c.maxY <= actorFootY + 0.34 || c.minY >= actorTop - 0.1) continue;
       const dx = pos.x - c.x;
       const dz = pos.z - c.z;
       const minDist = radius + c.radius;
@@ -1454,12 +1672,12 @@ export class VictorianDistrict {
   public update(dt: number, elapsed: number, playerPos: THREE.Vector3): void {
     updateWetSurfaceTime(elapsed);
 
-    // Move directional moonlight shadow frustum smoothly with player for razor-sharp shadows across all 135m!
-    this.moonTarget.position.set(playerPos.x, playerPos.y, playerPos.z - 6);
-    this.moonLight.position.set(playerPos.x - 22, playerPos.y + 42, playerPos.z + 18);
-    this.moonTarget.updateMatrixWorld();
+    // Move twilight sun shadow frustum smoothly with player
+    this.sunTarget.position.set(playerPos.x, playerPos.y, playerPos.z - 6);
+    this.sunLight.position.set(playerPos.x - 24, playerPos.y + 34, playerPos.z + 18);
+    this.sunTarget.updateMatrixWorld();
 
-    // Assign our 8 active warm amber PointLights to the 8 closest street gaslamps around the player!
+    // Dynamic 8-lamp pool assigned to closest gaslamps & fire braziers
     const ranked = this.lampAnchors
       .map((a) => ({ a, distSq: a.pos.distanceToSquared(playerPos) }))
       .sort((u, v) => u.distSq - v.distSq);
@@ -1467,11 +1685,11 @@ export class VictorianDistrict {
     for (let i = 0; i < this.activeLampPool.length; i++) {
       const pl = this.activeLampPool[i];
       const entry = ranked[i];
-      if (!entry || entry.distSq > 46 * 46) {
+      if (!entry || entry.distSq > 44 * 44) {
         pl.intensity = 0;
         continue;
       }
-      const flicker = 0.92 + Math.sin(elapsed * 7.2 + entry.a.phase) * 0.05 + Math.sin(elapsed * 15.1 + entry.a.phase) * 0.03;
+      const flicker = 0.92 + Math.sin(elapsed * 7.5 + entry.a.phase) * 0.06;
       pl.position.copy(entry.a.pos);
       pl.color.setHex(entry.a.color);
       pl.distance = entry.a.distance;
@@ -1481,20 +1699,16 @@ export class VictorianDistrict {
     for (const gm of this.godrayMats) gm.uniforms.uTime.value = elapsed;
     for (const mm of this.mistMats) mm.uniforms.uTime.value = elapsed;
 
-    // Occasional distant Victorian storm lightning flash
-    this.lightningCooldown -= dt;
-    if (this.lightningCooldown <= 0) {
-      this.lightningCooldown = 14 + Math.random() * 14;
-      this.lightningFlash = 0.75;
+    // Subtle organic fire brazier flicker & royal banner breeze
+    for (const f of this.brazierFlames) {
+      const pulse = 0.88 + Math.sin(elapsed * 10.5 + f.phase) * 0.12 + Math.sin(elapsed * 19.2 + f.phase) * 0.05;
+      f.mesh.scale.set(0.92 * (0.94 + pulse * 0.08), f.baseScale * pulse, 1);
     }
-    if (this.lightningFlash > 0) {
-      this.lightningFlash = Math.max(0, this.lightningFlash - dt * 3.8);
-      this.lightningLight.intensity = this.lightningFlash * 3.2;
-    } else {
-      this.lightningLight.intensity = 0;
+    for (const b of this.bannerMeshes) {
+      b.mesh.rotation.x = Math.sin(elapsed * 2.2 + b.phase) * 0.06;
     }
 
-    // Rain streaks centered around player (hidden inside the Cathedral nave!)
+    // Subtle twilight drizzle outdoors
     const indoors = this.isIndoorCathedral(playerPos);
     this.rainLines.visible = !indoors;
     if (!indoors) {
@@ -1502,40 +1716,21 @@ export class VictorianDistrict {
       const count = arr.length / 6;
       for (let i = 0; i < count; i++) {
         const idx = i * 6;
-        arr[idx + 1] -= dt * 24;
-        arr[idx + 4] -= dt * 24;
+        arr[idx + 1] -= dt * 22;
+        arr[idx + 4] -= dt * 22;
         if (arr[idx + 1] < 0.1 || Math.abs(arr[idx + 2] - playerPos.z) > 22) {
           const rx = playerPos.x + (Math.random() - 0.5) * 28;
-          const ry = 13 + Math.random() * 8;
-          const rz = playerPos.z + (Math.random() - 0.5) * 32;
+          const ry = 13 + Math.random() * 7;
+          const rz = playerPos.z + (Math.random() - 0.5) * 30;
           arr[idx] = rx;
           arr[idx + 1] = ry;
           arr[idx + 2] = rz;
           arr[idx + 3] = rx - 0.04;
-          arr[idx + 4] = ry - 0.55;
+          arr[idx + 4] = ry - 0.5;
           arr[idx + 5] = rz - 0.02;
         }
       }
       this.rainLines.geometry.attributes.position.needsUpdate = true;
-    }
-
-    // Subtle puddle splash rings outdoors
-    for (const r of this.rainRipples) {
-      r.mesh.visible = !indoors;
-      if (indoors) continue;
-      r.age += dt;
-      if (r.age >= r.maxAge) {
-        r.age = 0;
-        r.mesh.position.set(
-          playerPos.x + (Math.random() - 0.5) * 14,
-          0.025,
-          playerPos.z - 4 + (Math.random() - 0.5) * 16,
-        );
-      }
-      const p = r.age / r.maxAge;
-      const sc = 0.6 + p * 2.2;
-      r.mesh.scale.set(sc, sc, 1);
-      (r.mesh.material as THREE.MeshBasicMaterial).opacity = (1 - p) * 0.22;
     }
   }
 }

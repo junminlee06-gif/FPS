@@ -77,75 +77,79 @@ export function buildVictorianEnemyRig(
   const isRifleman = archetype === 'rifleman';
   const isDuelist = archetype === 'duelist';
 
-  // Authentic grounded Victorian Syndicate palettes (NO neon toys!)
+  // High-contrast Silver Palace Victorian Syndicate uniforms (instantly readable at 40m against limestone!)
   const coatColor = isCommander
-    ? 0x3b121c
+    ? 0x9c1a2c
     : isEnforcer
-      ? 0x1b212a
+      ? 0x6b1e28
       : isDuelist
-        ? 0x2a141c
+        ? 0x8e1e2b
         : isRifleman
-          ? 0x192026
-          : 0x1d1e24;
+          ? 0x26444a
+          : 0x2a3f5c;
 
-  const trimColor = isCommander ? 0xd4b068 : isEnforcer ? 0x9aa4b2 : 0xa88b54;
+  const trimColor = isCommander ? 0xe8c474 : isEnforcer ? 0xd4dae4 : 0xdcb868;
 
   const coatMat = new THREE.MeshStandardMaterial({
     color: coatColor,
     map: pbr.leather.map,
     normalMap: pbr.leather.normalMap,
-    normalScale: new THREE.Vector2(0.7, 0.7),
+    normalScale: new THREE.Vector2(0.65, 0.65),
     roughnessMap: pbr.leather.roughnessMap,
-    roughness: 0.78,
-    metalness: 0.08,
-    envMapIntensity: 0.55,
+    roughness: 0.68,
+    metalness: 0.1,
+    emissive: new THREE.Color(coatColor),
+    emissiveIntensity: 0.16,
+    envMapIntensity: 0.75,
   });
 
   const leatherMat = new THREE.MeshStandardMaterial({
-    color: 0x17181c,
+    color: 0x282b34,
     map: pbr.leather.map,
     normalMap: pbr.leather.normalMap,
-    normalScale: new THREE.Vector2(0.85, 0.85),
-    roughness: 0.56,
+    normalScale: new THREE.Vector2(0.8, 0.8),
+    roughness: 0.52,
     metalness: 0.14,
-    envMapIntensity: 0.65,
+    envMapIntensity: 0.72,
   });
 
   const trousersMat = new THREE.MeshStandardMaterial({
-    color: 0x14161b,
-    roughness: 0.84,
-    metalness: 0.04,
+    color: 0x222630,
+    roughness: 0.8,
+    metalness: 0.05,
   });
 
   const brassMat = new THREE.MeshStandardMaterial({
     color: trimColor,
-    roughness: 0.28,
+    roughness: 0.25,
     metalness: 0.9,
-    envMapIntensity: 1.05,
+    envMapIntensity: 1.25,
   });
 
   const armorMat = new THREE.MeshStandardMaterial({
-    color: isCommander ? 0xbec8d6 : 0x626c7a,
+    color: isCommander ? 0xe2e8f2 : 0xc4ccd8,
     map: pbr.gunmetal.map,
     normalMap: pbr.gunmetal.normalMap,
-    normalScale: new THREE.Vector2(0.9, 0.9),
+    normalScale: new THREE.Vector2(0.85, 0.85),
     roughnessMap: pbr.gunmetal.roughnessMap,
-    roughness: 0.34,
+    roughness: 0.28,
     metalness: 0.88,
-    envMapIntensity: 1.0,
+    envMapIntensity: 1.25,
   });
 
   const skinMat = new THREE.MeshStandardMaterial({
-    color: 0xd6c2b4,
-    roughness: 0.62,
+    color: 0xe6d0c0,
+    roughness: 0.58,
     metalness: 0.02,
   });
 
   const maskMat = new THREE.MeshStandardMaterial({
-    color: isCommander ? 0xe8e2d8 : 0xd0d4dc,
-    roughness: 0.22,
-    metalness: 0.35,
-    envMapIntensity: 1.1,
+    color: 0xf7f4ec,
+    emissive: 0xdcd6c8,
+    emissiveIntensity: 0.22,
+    roughness: 0.18,
+    metalness: 0.25,
+    envMapIntensity: 1.2,
   });
 
   const gunSteelMat = new THREE.MeshStandardMaterial({
@@ -289,17 +293,26 @@ export function buildVictorianEnemyRig(
     }
   }
 
-  // === HEAD: Porcelain-Silver Masquerade Half-Mask + Authentic Victorian Hat Silhouette ===
+  // === HEAD: Contoured Venetian Porcelain Masquerade Eye-Mask + Sculpted Hair & Victorian Hat ===
   const head = new THREE.Group();
   head.position.set(0, 0.64, 0);
   torso.add(head);
 
-  const cranium = new THREE.Mesh(new THREE.SphereGeometry(0.118, 14, 12), skinMat);
-  cranium.scale.set(0.92, 1.08, 0.98);
+  const cranium = new THREE.Mesh(new THREE.SphereGeometry(0.112, 14, 12), skinMat);
+  cranium.scale.set(0.88, 1.08, 0.96);
   cranium.position.y = 0.1;
   cranium.castShadow = true;
   head.add(cranium);
   tagHitMesh(cranium, enemyId, 'head', hitMeshes);
+
+  // Dark sculpted Victorian hair cap framing back & temples
+  const hairBack = new THREE.Mesh(
+    new THREE.SphereGeometry(0.116, 12, 10),
+    new THREE.MeshStandardMaterial({ color: isCommander ? 0xd8dee8 : 0x1e2028, roughness: 0.48 }),
+  );
+  hairBack.scale.set(0.92, 1.05, 0.94);
+  hairBack.position.set(0, 0.105, -0.018);
+  head.add(hairBack);
 
   // Generous fair headshot hit-sphere
   const headHit = new THREE.Mesh(
@@ -310,18 +323,30 @@ export function buildVictorianEnemyRig(
   head.add(headHit);
   tagHitMesh(headHit, enemyId, 'head', hitMeshes);
 
-  // Silver Palace signature Venetian Porcelain-Silver Masquerade Half-Mask across eyes
-  const mask = new THREE.Mesh(new THREE.CylinderGeometry(0.116, 0.106, 0.095, 14, 1, false, -Math.PI * 0.42, Math.PI * 0.84), maskMat);
-  mask.position.set(0, 0.115, 0.012);
+  // Sleek contoured Venetian Masquerade Eye-Mask (thin sculpted bridge across upper face, NOT a tall cylinder!)
+  const mask = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.106, 0.098, 0.044, 14, 1, false, -Math.PI * 0.36, Math.PI * 0.72),
+    maskMat,
+  );
+  mask.position.set(0, 0.122, 0.01);
   head.add(mask);
 
-  // Subtle dark eye slits + faint brass rim
+  const maskTrim = new THREE.Mesh(
+    new THREE.TorusGeometry(0.102, 0.005, 6, 14, Math.PI * 0.72),
+    brassMat,
+  );
+  maskTrim.rotation.x = Math.PI / 2;
+  maskTrim.rotation.z = -Math.PI * 0.36 + Math.PI / 2;
+  maskTrim.position.set(0, 0.144, 0.01);
+  head.add(maskTrim);
+
+  // Dark eye recesses
   for (const s of [-1, 1]) {
     const eye = new THREE.Mesh(
-      new THREE.BoxGeometry(0.032, 0.014, 0.012),
-      new THREE.MeshBasicMaterial({ color: isCommander ? 0xffa654 : 0x161c26 }),
+      new THREE.BoxGeometry(0.026, 0.011, 0.012),
+      new THREE.MeshBasicMaterial({ color: isCommander ? 0xffa654 : 0x161b24 }),
     );
-    eye.position.set(s * 0.036, 0.12, 0.122);
+    eye.position.set(s * 0.034, 0.122, 0.11);
     head.add(eye);
   }
 

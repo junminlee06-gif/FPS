@@ -104,8 +104,8 @@ export function createPbrAssetBundle(
       const envRT = pmrem.fromEquirectangular(loaded);
       scene.environment = envRT.texture;
       scene.background = loaded;
-      scene.backgroundIntensity = 1.08;
-      scene.backgroundBlurriness = 0.012;
+      scene.backgroundIntensity = 0.94;
+      scene.backgroundBlurriness = 0.008;
       pmrem.dispose();
     },
   );
