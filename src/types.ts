@@ -1,11 +1,8 @@
 import * as THREE from 'three';
 
 export type GamePhase = 'title' | 'playing' | 'paused' | 'victory' | 'defeat';
-export type GameMode = 'campaign' | 'endless';
 export type WeaponStance = 'revolver' | 'dual' | 'sabre';
-export type StyleRank = 'D' | 'C' | 'B' | 'A' | 'S' | 'SS' | 'SSS';
-export type EnemyArchetype = 'marksman' | 'duelist' | 'sentinel' | 'huntsman' | 'boss';
-
+export type EnemyArchetype = 'rifleman' | 'gunman' | 'enforcer' | 'duelist' | 'commander';
 export type GraphicsQuality = 'ultra' | 'high' | 'performance';
 
 export interface GameSettings {
@@ -13,7 +10,7 @@ export interface GameSettings {
   volume: number;
   fov: number;
   bloomEnabled: boolean;
-  reflectionsEnabled: boolean;
+  aoEnabled: boolean;
   graphicsQuality: GraphicsQuality;
 }
 
@@ -25,6 +22,7 @@ export interface WorldBoxCollider {
   minZ: number;
   maxZ: number;
   blocksBullets?: boolean;
+  isCover?: boolean;
 }
 
 export interface WorldCylinderCollider {
@@ -36,74 +34,44 @@ export interface WorldCylinderCollider {
   blocksBullets?: boolean;
 }
 
-export interface EnemyHudProjection {
-  id: number;
-  name: string;
-  archetype: EnemyArchetype;
-  screenX: number;
-  screenY: number;
-  visible: boolean;
-  hpRatio: number;
-  staggerRatio: number;
-  staggered: boolean;
-  telegraphing: boolean;
-  isMirage: boolean;
-  marked: boolean;
-  distance: number;
+export interface WalkablePlatform {
+  minX: number;
+  maxX: number;
+  minZ: number;
+  maxZ: number;
+  /** Constant height, or ramp interpolated along Z from startY (at maxZ) to endY (at minZ) */
+  yStart: number;
+  yEnd: number;
+  rampAxis?: 'z' | 'x';
 }
 
-export interface FloatingDamageEvent {
+export interface CoverPoint {
   id: number;
-  value: number;
-  screenX: number;
-  screenY: number;
-  kind: 'normal' | 'crit' | 'silver' | 'parry' | 'execute' | 'blast';
-  label?: string;
-}
-
-export interface CombatFeedItem {
-  id: number;
-  tag: string;
-  text: string;
-  points: number;
-  accent: 'gold' | 'silver' | 'crimson';
-}
-
-export interface DeductionClue {
-  id: string;
-  title: string;
-  lore: string;
-  buffLabel: string;
   position: THREE.Vector3;
-  discovered: boolean;
+  peekOffset: THREE.Vector3;
+  faceDir: THREE.Vector3;
+  sector: number;
+  occupiedBy: number | null;
 }
 
-export interface BossHudState {
-  active: boolean;
-  archetype: 'huntsman' | 'boss';
-  portraitSrc: string;
-  name: string;
+export interface MissionObjective {
+  id: number;
+  code: string;
+  title: string;
   subtitle: string;
-  hp: number;
-  maxHp: number;
-  stagger: number;
-  maxStagger: number;
-  staggered: boolean;
-  phase: 1 | 2;
+  waypoint: THREE.Vector3;
+  sector: number;
 }
 
 export interface CombatTelemetry {
   kills: number;
   headshots: number;
+  meleeKills: number;
   parries: number;
-  executions: number;
   perfectReloads: number;
-  cluesFound: number;
-  barrelBlasts: number;
   shotsFired: number;
   shotsHit: number;
   elapsedSeconds: number;
-  peakRank: StyleRank;
 }
 
 export interface DamageIndicatorArc {
@@ -115,39 +83,34 @@ export interface DamageIndicatorArc {
 export interface RadarBlip {
   relX: number;
   relZ: number;
-  kind: 'enemy' | 'boss' | 'clue' | 'barrel';
+  kind: 'enemy' | 'commander' | 'objective';
   alert?: boolean;
 }
 
 export interface CompassMarker {
   bearingDeg: number;
-  kind: 'enemy' | 'boss' | 'clue';
+  kind: 'enemy' | 'commander' | 'objective';
   alert?: boolean;
 }
 
-export interface CombatMedal {
+export interface KillFeedItem {
   id: number;
-  title: string;
-  subtitle: string;
+  weapon: string;
+  target: string;
+  headshot: boolean;
   accent: 'gold' | 'silver' | 'crimson';
 }
 
 export interface HudSnapshot {
   phase: GamePhase;
-  mode: GameMode;
   hp: number;
   maxHp: number;
-  focus: number;
-  maxFocus: number;
-  bulletTimeActive: boolean;
-  monocleScanActive: boolean;
-  monocleCooldownRatio: number;
-  dashCharges: number;
-  maxDashCharges: number;
-  dashCooldownRatio: number;
+  healthRegening: boolean;
+  stamina: number;
   stance: WeaponStance;
   ammo: number;
   maxAmmo: number;
+  reserveAmmo: number;
   cylinderAngleDeg: number;
   overchargedRounds: number;
   reloading: boolean;
@@ -156,65 +119,32 @@ export interface HudSnapshot {
   reloadSweetEnd: number;
   reloadLockedOut: boolean;
   adsAmount: number;
-  parryActive: boolean;
-  parryCooldownRatio: number;
-  fanning: boolean;
-  sabreComboStep: number;
   sprinting: boolean;
   crouching: boolean;
   sliding: boolean;
+  leanDir: -1 | 0 | 1;
   steadyBreath: boolean;
   inspecting: boolean;
+  parryActive: boolean;
   crosshairSpread: number;
+  aimTargetName: string;
   playerHeadingDeg: number;
   compassMarkers: CompassMarker[];
   radarBlips: RadarBlip[];
   damageIndicators: DamageIndicatorArc[];
-  activeMedal: CombatMedal | null;
-  activeMedalTimer: number;
-  canExecuteTarget: boolean;
-  executeTargetName: string;
-  nearbyClueTitle: string;
-  cluesDiscovered: number;
-  totalClues: number;
-  activeBuffs: string[];
-  waveIndex: number;
-  totalWaves: number;
-  waveTitle: string;
-  enemiesRemaining: number;
-  score: number;
-  stylePoints: number;
-  styleRank: StyleRank;
-  styleRankProgress: number;
-  boss: BossHudState;
-  damageFlash: number;
-  parryFlash: number;
-  executeFlash: number;
-  monocleFlash: number;
   hitmarkerKind: 'none' | 'normal' | 'crit' | 'kill' | 'armor';
   hitmarkerTimer: number;
-  announcement: string;
-  announcementSub: string;
-  announcementTimer: number;
-  bossCutInTimer: number;
-  bossCutInArchetype: 'huntsman' | 'boss';
-  enemyBars: EnemyHudProjection[];
+  objectiveCode: string;
+  objectiveTitle: string;
+  objectiveSubtitle: string;
+  objectiveDistanceM: number;
+  objectiveHostilesLeft: number;
+  sectorIndex: number;
+  totalSectors: number;
+  bannerTitle: string;
+  bannerSubtitle: string;
+  bannerTimer: number;
+  killFeed: KillFeedItem[];
   telemetry: CombatTelemetry;
   fps: number;
-}
-
-export interface ProjectileData {
-  mesh: THREE.Group;
-  position: THREE.Vector3;
-  velocity: THREE.Vector3;
-  fromPlayer: boolean;
-  deflected: boolean;
-  piercing?: boolean;
-  hitIds?: Set<number>;
-  damage: number;
-  staggerDamage: number;
-  parryable: boolean;
-  life: number;
-  ownerId: number;
-  color: number;
 }

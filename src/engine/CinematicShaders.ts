@@ -1,189 +1,117 @@
 import * as THREE from 'three';
 
-/**
- * Custom GLSL Procedural FBM Victorian Midnight Storm Sky with:
- * - Rolling multi-octave storm clouds
- * - Silver Mie-scattering cloud rim glow around the full moon
- * - Realistic moon crater silhouette & atmospheric corona
- * - Twinkling starfield in cloud gaps & dynamic Phase II Eclipse tint
- */
-export function createVictorianStormSkyMaterial(): THREE.ShaderMaterial {
-  return new THREE.ShaderMaterial({
-    side: THREE.BackSide,
-    depthWrite: false,
-    uniforms: {
-      uTime: { value: 0 },
-      uEclipse: { value: 0 },
-      uLightning: { value: 0 },
-      uMoonDir: { value: new THREE.Vector3(-0.14, 0.44, -0.887).normalize() },
-    },
-    vertexShader: `
-      varying vec3 vWorldDir;
-      void main() {
-        vec4 wp = modelMatrix * vec4(position, 1.0);
-        vWorldDir = normalize(wp.xyz);
-        gl_Position = projectionMatrix * viewMatrix * wp;
-      }
-    `,
-    fragmentShader: `
-      uniform float uTime;
-      uniform float uEclipse;
-      uniform float uLightning;
-      uniform vec3 uMoonDir;
-      varying vec3 vWorldDir;
+const wetShaderUniforms: { uTime: { value: number } }[] = [];
 
-      float hash(vec2 p) {
-        return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123);
-      }
-
-      float noise(vec2 p) {
-        vec2 i = floor(p);
-        vec2 f = fract(p);
-        vec2 u = f * f * (3.0 - 2.0 * f);
-        return mix(
-          mix(hash(i + vec2(0.0, 0.0)), hash(i + vec2(1.0, 0.0)), u.x),
-          mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), u.x),
-          u.y
-        );
-      }
-
-      float fbm3(vec2 p) {
-        float v = 0.0;
-        float a = 0.5;
-        mat2 rot = mat2(0.8, 0.6, -0.6, 0.8);
-        for (int i = 0; i < 3; i++) {
-          v += a * noise(p);
-          p = rot * p * 2.04 + vec2(11.3, 7.7);
-          a *= 0.5;
-        }
-        return v;
-      }
-
-      float fbm2(vec2 p) {
-        mat2 rot = mat2(0.8, 0.6, -0.6, 0.8);
-        return 0.6 * noise(p) + 0.4 * noise(rot * p * 2.04 + vec2(7.1, 3.9));
-      }
-
-      void main() {
-        vec3 dir = normalize(vWorldDir);
-        float h = clamp(dir.y, 0.0, 1.0);
-
-        // Deep linear midnight indigo zenith -> storm navy mid -> subtle Victorian amber-slate horizon
-        vec3 zenith = mix(vec3(0.004, 0.008, 0.022), vec3(0.022, 0.005, 0.016), uEclipse);
-        vec3 midSky = mix(vec3(0.012, 0.024, 0.056), vec3(0.048, 0.012, 0.026), uEclipse);
-        vec3 horizon = mix(vec3(0.026, 0.024, 0.042), vec3(0.075, 0.02, 0.032), uEclipse);
-
-        vec3 col = mix(horizon, midSky, smoothstep(0.0, 0.24, h));
-        col = mix(col, zenith, smoothstep(0.2, 0.78, h));
-
-        // Pinpoint twinkling stars in high zenith clearings (circular dot inside each cell!)
-        vec2 starUV = dir.xz / (dir.y + 0.35) * 68.0;
-        vec2 starId = floor(starUV);
-        vec2 starLocal = fract(starUV) - 0.5;
-        float starCell = hash(starId);
-        float starDot = smoothstep(0.16, 0.02, length(starLocal));
-        float star = smoothstep(0.984, 0.998, starCell) * starDot * smoothstep(0.18, 0.52, h);
-        col += vec3(0.75, 0.9, 1.15) * star * (0.65 + 0.35 * sin(uTime * 2.5 + starCell * 60.0));
-
-        // Full Silver Moon with procedural maria craters (guarded so FBM only runs on moon pixels!)
-        float moonDot = dot(dir, normalize(uMoonDir));
-        float moonDisc = smoothstep(0.9945, 0.9958, moonDot);
-        if (moonDisc > 0.001) {
-          vec2 moonLocal = (dir.xy - uMoonDir.xy) * 14.0;
-          float crater = fbm3(moonLocal * 2.6 + vec2(3.1, 1.9));
-          vec3 moonCol = mix(vec3(0.62, 0.74, 0.92), vec3(1.25, 1.32, 1.45), smoothstep(0.32, 0.72, crater));
-          moonCol = mix(moonCol, vec3(1.35, 0.48, 0.58), uEclipse * 0.78);
-          col = mix(col, moonCol, moonDisc);
-        }
-
-        // Focused atmospheric moon corona (doesn't wash out distant buildings!)
-        vec3 coronaCol = mix(vec3(0.28, 0.52, 0.88), vec3(0.75, 0.22, 0.34), uEclipse);
-        col += coronaCol * pow(max(moonDot, 0.0), 64.0) * 0.85;
-        col += coronaCol * pow(max(moonDot, 0.0), 12.0) * 0.14;
-
-        // Rolling layered Victorian storm clouds with silver-lined Mie scattering edges!
-        if (dir.y > 0.01) {
-          vec2 cloudUV = dir.xz / (dir.y + 0.22) * 1.15;
-          float c1 = fbm3(cloudUV + vec2(uTime * 0.018, uTime * 0.009));
-          float c2 = fbm2(cloudUV * 2.1 - vec2(uTime * 0.025, -uTime * 0.012));
-          float density = smoothstep(0.42, 0.82, c1 * 0.68 + c2 * 0.32) * smoothstep(0.02, 0.22, dir.y);
-
-          // Silver-lining around cloud edges facing the moon
-          float silverLining = pow(max(moonDot, 0.0), 6.0) * smoothstep(0.35, 0.65, c1) * (1.0 - smoothstep(0.65, 0.88, c1));
-          vec3 cloudDark = mix(vec3(0.007, 0.011, 0.024), vec3(0.022, 0.006, 0.014), uEclipse);
-          vec3 cloudLit = mix(vec3(0.16, 0.25, 0.42), vec3(0.42, 0.14, 0.2), uEclipse);
-          vec3 cloudFinal = mix(cloudDark, cloudLit, silverLining * 2.6 + pow(max(moonDot, 0.0), 14.0) * 0.42);
-
-          // Distant storm lightning illuminating cloud bellies!
-          cloudFinal += vec3(0.65, 0.82, 1.15) * uLightning * (0.45 + c2 * 0.8);
-
-          col = mix(col, cloudFinal, density * 0.86);
-        }
-
-        // Subtle warm Victorian gaslamp horizon haze
-        float horizonGlow = pow(1.0 - h, 7.0);
-        col += mix(vec3(0.08, 0.042, 0.018), vec3(0.11, 0.022, 0.032), uEclipse) * horizonGlow * 0.55;
-
-        gl_FragColor = vec4(col, 1.0);
-      }
-    `,
-  });
+export function updateWetSurfaceTime(elapsed: number): void {
+  for (const u of wetShaderUniforms) {
+    u.uTime.value = elapsed;
+  }
 }
 
 /**
- * Animated Molten Liquid-Silverium Fountain Water Shader:
- * Swirling luminous mercury-cyan caustics, concentric ripples from the central orb, and crisp metallic Fresnel.
+ * Patches a PBR MeshStandardMaterial with a world-space organic rainwater puddle layer:
+ * - Zero visible tiling across 135m streets (puddle mask computed in continuous world XZ space)
+ * - Puddles darken wet granite stone, smooth roughness down to mirror-gloss (0.06),
+ *   and animate subtle concentric raindrop ripples across the water surface!
  */
-export function createLiquidSilveriumMaterial(): THREE.ShaderMaterial {
-  return new THREE.ShaderMaterial({
-    uniforms: {
-      uTime: { value: 0 },
-      uEclipse: { value: 0 },
-    },
-    vertexShader: `
-      varying vec2 vUv;
-      varying vec3 vWorldPos;
-      void main() {
-        vUv = uv;
-        vec4 wp = modelMatrix * vec4(position, 1.0);
-        vWorldPos = wp.xyz;
-        gl_Position = projectionMatrix * viewMatrix * wp;
-      }
-    `,
-    fragmentShader: `
-      uniform float uTime;
-      uniform float uEclipse;
-      varying vec2 vUv;
-      varying vec3 vWorldPos;
+export function enhanceWetStreetMaterial(
+  mat: THREE.MeshStandardMaterial,
+  wetnessStrength = 0.78,
+): THREE.MeshStandardMaterial {
+  const timeUniform = { value: 0 };
+  wetShaderUniforms.push({ uTime: timeUniform });
 
-      void main() {
-        vec2 p = vUv * 2.0 - 1.0;
-        float r = length(p);
-        float angle = atan(p.y, p.x);
+  mat.onBeforeCompile = (shader) => {
+    shader.uniforms.uWetTime = timeUniform;
+    shader.uniforms.uWetStrength = { value: wetnessStrength };
 
-        // Swirling concentric mercury-silver caustics
-        float ripple = sin(r * 22.0 - uTime * 3.8 + sin(angle * 6.0 + uTime * 1.4) * 1.1);
-        float caustic = sin(p.x * 14.0 + uTime * 2.2) * cos(p.y * 14.0 - uTime * 1.9);
-        float wave = smoothstep(-0.2, 0.95, ripple * 0.55 + caustic * 0.45);
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        varying vec3 vWetWorldPos;`,
+      )
+      .replace(
+        '#include <worldpos_vertex>',
+        `#include <worldpos_vertex>
+        vWetWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;`,
+      );
 
-        vec3 baseDeep = mix(vec3(0.06, 0.24, 0.44), vec3(0.32, 0.06, 0.16), uEclipse);
-        vec3 silverBright = mix(vec3(0.62, 0.94, 1.38), vec3(1.25, 0.48, 0.68), uEclipse);
-        vec3 col = mix(baseDeep, silverBright, wave * 0.75 + smoothstep(0.55, 0.0, r) * 0.45);
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        uniform float uWetTime;
+        uniform float uWetStrength;
+        varying vec3 vWetWorldPos;
 
-        // Rim highlight along stone basin edge
-        float edgeGlow = smoothstep(0.75, 0.98, r);
-        col += vec3(0.75, 0.92, 1.15) * edgeGlow * 0.45;
+        float wetHash(vec2 p) {
+          return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
+        }
+        float wetNoise(vec2 p) {
+          vec2 i = floor(p);
+          vec2 f = fract(p);
+          vec2 u = f * f * (3.0 - 2.0 * f);
+          return mix(
+            mix(wetHash(i), wetHash(i + vec2(1.0, 0.0)), u.x),
+            mix(wetHash(i + vec2(0.0, 1.0)), wetHash(i + vec2(1.0, 1.0)), u.x),
+            u.y
+          );
+        }
+        float wetPuddleMask(vec2 wp) {
+          float n1 = wetNoise(wp * 0.14);
+          float n2 = wetNoise(wp * 0.36 + vec2(17.3, 9.1));
+          float n3 = wetNoise(wp * 0.85 - vec2(4.2, 21.7));
+          float macro = n1 * 0.56 + n2 * 0.30 + n3 * 0.14;
+          // Slightly wetter near the street gutters (|x| ~ 4.5..7.2) and rain depressions
+          float gutterBoost = smoothstep(3.2, 6.2, abs(wp.x)) * (1.0 - smoothstep(6.8, 8.2, abs(wp.x))) * 0.18;
+          return smoothstep(0.49, 0.72, macro + gutterBoost) * uWetStrength;
+        }
+        float rainRipple(vec2 wp, float t) {
+          vec2 cell = floor(wp * 1.45);
+          vec2 local = fract(wp * 1.45) - 0.5;
+          float h = wetHash(cell);
+          float phase = fract(t * (0.75 + h * 0.55) + h * 6.283);
+          float d = length(local);
+          float ring = sin((d - phase * 0.48) * 46.0) * exp(-d * 9.0) * (1.0 - phase);
+          return ring * smoothstep(0.02, 0.12, phase) * step(0.42, h);
+        }`,
+      )
+      .replace(
+        '#include <color_fragment>',
+        `#include <color_fragment>
+        float wPuddle = wetPuddleMask(vWetWorldPos.xz);
+        // Wet granite looks darker & more saturated; subtle macro grime breaks repetition
+        float grime = 0.84 + 0.28 * wetNoise(vWetWorldPos.xz * 0.09 + vec2(3.7, 1.2));
+        diffuseColor.rgb *= grime * mix(1.0, 0.54, wPuddle);`,
+      )
+      .replace(
+        '#include <roughnessmap_fragment>',
+        `#include <roughnessmap_fragment>
+        float rPuddle = wetPuddleMask(vWetWorldPos.xz);
+        // Smooth water surface inside puddles reflects moon & warm gaslamps crisply!
+        roughnessFactor = mix(roughnessFactor, 0.075, rPuddle);`,
+      )
+      .replace(
+        '#include <normal_fragment_maps>',
+        `#include <normal_fragment_maps>
+        float nPuddle = wetPuddleMask(vWetWorldPos.xz);
+        if (nPuddle > 0.02) {
+          float rip = rainRipple(vWetWorldPos.xz, uWetTime);
+          vec3 flatWaterN = normalize(vec3(rip * 0.085, rip * 0.085, 1.0));
+          normal = normalize(mix(normal, flatWaterN, nPuddle * 0.82));
+        }`,
+      );
+  };
 
-        gl_FragColor = vec4(col, 1.0);
-      }
-    `,
-  });
+  mat.customProgramCacheKey = () => `wet-victorian-street-v3-${wetnessStrength.toFixed(2)}`;
+  return mat;
 }
 
 /**
- * Silky-smooth Fresnel-attenuated Volumetric Light Shaft Material (zero hard geometric edges!).
+ * Silky-smooth Fresnel-attenuated Volumetric Gaslamp Light Cone (zero geometric edges!).
  */
-export function createVolumetricGodrayMaterial(colorHex: number, opacity = 0.24): THREE.ShaderMaterial {
+export function createVolumetricGodrayMaterial(colorHex: number, opacity = 0.16): THREE.ShaderMaterial {
   return new THREE.ShaderMaterial({
     transparent: true,
     depthWrite: false,
@@ -215,20 +143,17 @@ export function createVolumetricGodrayMaterial(colorHex: number, opacity = 0.24)
       varying vec3 vViewDir;
 
       void main() {
-        // Soft edge fade using view-normal alignment so cone silhouettes completely dissolve!
-        float edgeFade = pow(abs(dot(normalize(vNormalView), normalize(vViewDir))), 2.2);
-        // Smooth vertical gradient: luminous near lantern top, dissolves into wet mist near ground
-        float vertFade = smoothstep(0.0, 0.42, vUv.y) * smoothstep(1.0, 0.72, vUv.y);
-        float dustShimmer = 0.86 + 0.14 * sin(vUv.y * 16.0 - uTime * 1.4 + vUv.x * 10.0);
-        float alpha = edgeFade * vertFade * uOpacity * dustShimmer;
-        gl_FragColor = vec4(uColor, alpha);
+        float edgeFade = pow(abs(dot(normalize(vNormalView), normalize(vViewDir))), 3.8);
+        float vertFade = smoothstep(0.0, 0.56, vUv.y) * smoothstep(1.0, 0.72, vUv.y);
+        float dust = 0.88 + 0.12 * sin(vUv.y * 12.0 - uTime * 1.1 + vUv.x * 8.0);
+        gl_FragColor = vec4(uColor, edgeFade * vertFade * uOpacity * dust);
       }
     `,
   });
 }
 
 /**
- * Animated Drifting Ground Mist Sheet Shader (FBM rolling Victorian midnight fog wisps).
+ * Subtle Drifting Victorian Street Steam / Ground Mist Shader.
  */
 export function createDriftingMistMaterial(): THREE.ShaderMaterial {
   return new THREE.ShaderMaterial({
@@ -237,8 +162,8 @@ export function createDriftingMistMaterial(): THREE.ShaderMaterial {
     side: THREE.DoubleSide,
     uniforms: {
       uTime: { value: 0 },
-      uColor: { value: new THREE.Color(0x1b2d47) },
-      uOpacity: { value: 0.15 },
+      uColor: { value: new THREE.Color(0x223042) },
+      uOpacity: { value: 0.11 },
     },
     vertexShader: `
       varying vec2 vUv;
@@ -266,32 +191,34 @@ export function createDriftingMistMaterial(): THREE.ShaderMaterial {
       }
 
       void main() {
-        vec2 centered = vUv * 2.0 - 1.0;
-        float radialMask = smoothstep(1.0, 0.18, length(centered));
-        float n1 = noise(vUv * 4.5 + vec2(uTime * 0.08, uTime * 0.04));
-        float n2 = noise(vUv * 8.5 - vec2(uTime * 0.11, -uTime * 0.06));
-        float mist = smoothstep(0.28, 0.78, n1 * 0.62 + n2 * 0.38) * radialMask;
-        gl_FragColor = vec4(uColor, mist * uOpacity);
+        vec2 uv = vUv;
+        float radial = smoothstep(0.5, 0.06, length(uv - 0.5));
+        float n1 = noise(uv * 3.8 + vec2(uTime * 0.055, -uTime * 0.03));
+        float n2 = noise(uv * 7.6 - vec2(uTime * 0.04, uTime * 0.06));
+        float wisps = smoothstep(0.32, 0.85, n1 * 0.65 + n2 * 0.35);
+        gl_FragColor = vec4(uColor, radial * wisps * uOpacity);
       }
     `,
   });
 }
 
 /**
- * Final AAA Cinematic Post-Processing ShaderPass:
- * - Silver Palace color grading (deep cool cobalt-slate shadows + warm antique gold highlights)
- * - Radial lens chromatic aberration (ramps cleanly during Parry/Execution/Damage!)
- * - Subtle organic cinema grain & atmospheric lens vignette
- * - Smooth Bullet-Time silver-noir desaturation + Monocle golden-clarity tint
+ * Film-Grade Call of Duty / The Order 1886 Post-Processing Shader:
+ * - Subtle optical chromatic aberration on heavy impacts / near-death
+ * - Realistic 35mm filmic S-curve contrast & cold-shadow / warm-gaslamp split toning
+ * - Natural vignette & organic micro-grain
+ * - Blood-pulse & adrenaline desaturation when critically injured
  */
 export const CinematicPostShader = {
   uniforms: {
-    tDiffuse: { value: null },
+    tDiffuse: { value: null as THREE.Texture | null },
     uTime: { value: 0 },
-    uChromatic: { value: 0.0009 },
+    uChromatic: { value: 0.0005 },
+    uDamage: { value: 0 },
+    uLowHealth: { value: 0 },
+    uParry: { value: 0 },
     uBulletTime: { value: 0 },
-    uMonocle: { value: 0 },
-    uVignette: { value: 0.36 },
+    uAds: { value: 0 },
   },
   vertexShader: `
     varying vec2 vUv;
@@ -304,9 +231,11 @@ export const CinematicPostShader = {
     uniform sampler2D tDiffuse;
     uniform float uTime;
     uniform float uChromatic;
+    uniform float uDamage;
+    uniform float uLowHealth;
+    uniform float uParry;
     uniform float uBulletTime;
-    uniform float uMonocle;
-    uniform float uVignette;
+    uniform float uAds;
     varying vec2 vUv;
 
     float rand(vec2 co) {
@@ -314,47 +243,57 @@ export const CinematicPostShader = {
     }
 
     void main() {
-      vec2 offset = vUv - 0.5;
-      float dist = length(offset);
+      vec2 centered = vUv - 0.5;
+      float dist = length(centered);
+      vec2 dir = dist > 0.0001 ? centered / dist : vec2(0.0);
 
-      // Radial micro chromatic aberration (strongest at lens corners & combat impact surges)
-      vec2 caShift = offset * dist * uChromatic * 2.2;
-      float r = texture2D(tDiffuse, vUv + caShift).r;
+      float ca = uChromatic + uDamage * 0.0045 + uParry * 0.0025;
+      vec2 offset = dir * ca * dist;
+
+      float r = texture2D(tDiffuse, clamp(vUv + offset, 0.0, 1.0)).r;
       float g = texture2D(tDiffuse, vUv).g;
-      float b = texture2D(tDiffuse, vUv - caShift).b;
+      float b = texture2D(tDiffuse, clamp(vUv - offset, 0.0, 1.0)).b;
       vec3 col = vec3(r, g, b);
 
-      // Silver Palace split-tone cinematic grading: cool midnight indigo shadows, warm antique gold highlights
-      float luma = dot(col, vec3(0.2126, 0.7152, 0.0722));
-      vec3 shadowTint = vec3(0.92, 0.97, 1.08);
-      vec3 highTint = vec3(1.06, 1.01, 0.94);
-      col *= mix(shadowTint, highTint, smoothstep(0.18, 0.78, luma));
+      // Subtle 35mm cinematic Victorian split-toning: cool steel-navy shadows, warm gaslamp gold highlights
+      float lum = dot(col, vec3(0.2126, 0.7152, 0.0722));
+      vec3 shadowTint = vec3(0.93, 0.97, 1.04);
+      vec3 highTint = vec3(1.03, 0.99, 0.94);
+      col *= mix(shadowTint, highTint, smoothstep(0.12, 0.78, lum));
 
-      // Gentle filmic S-curve contrast lift (safely clamped for sRGB display space)
-      vec3 clamped = clamp(col, 0.0, 1.0);
-      vec3 sCurve = clamped * clamped * (3.0 - 2.0 * clamped);
-      col = mix(col, sCurve, 0.16);
+      // Gentle S-curve contrast punch (deep cinema blacks, crisp midtone separation)
+      col = mix(col, col * col * (3.0 - 2.0 * col), 0.16);
 
-      // Bullet-Time Silverium Noir tint (cool desaturated high-contrast silver glow)
-      if (uBulletTime > 0.001) {
-        vec3 noir = vec3(luma) * vec3(0.76, 0.95, 1.18);
-        col = mix(col, noir, uBulletTime * 0.46);
+      // Subtle tactical focus cooling in slow-mo
+      if (uBulletTime > 0.01) {
+        vec3 desat = vec3(lum);
+        col = mix(col, desat * vec3(0.84, 0.95, 1.12), uBulletTime * 0.36);
       }
 
-      // Detective Monocle Scan warm gilded clarity accent
-      if (uMonocle > 0.001) {
-        col = mix(col, col * vec3(1.09, 1.03, 0.9), uMonocle * 0.35);
+      // Call of Duty critical-health blood-drained peripheral tunnel + heartbeat pulse
+      float hurtMask = max(uDamage, uLowHealth * (0.65 + 0.35 * sin(uTime * 6.5)));
+      if (hurtMask > 0.01) {
+        vec3 gray = vec3(lum);
+        float edge = smoothstep(0.22, 0.74, dist);
+        col = mix(col, gray * 0.85, uLowHealth * 0.42 * edge);
+        col = mix(col, vec3(0.52, 0.03, 0.04), hurtMask * edge * 0.62);
       }
 
-      // Ultra-fine cinema film grain
-      float grain = (rand(vUv * 850.0 + fract(uTime * 19.7)) - 0.5) * 0.018;
+      // Steel parry impact gold flash
+      if (uParry > 0.01) {
+        col += vec3(0.32, 0.28, 0.16) * uParry * smoothstep(0.28, 0.76, dist);
+      }
+
+      // Optical lens vignette (slightly tighter during 3D ADS for crisp gun focus)
+      float vigStrength = 0.42 + uAds * 0.24;
+      float vig = 1.0 - smoothstep(0.38, 0.96, dist) * vigStrength;
+      col *= vig;
+
+      // Fine subtle 35mm film grain
+      float grain = (rand(vUv * 540.0 + fract(uTime * 11.0)) - 0.5) * 0.016;
       col += grain;
 
-      // Soft optical lens vignette
-      float vig = smoothstep(0.95, 0.32, dist * (1.0 + uVignette));
-      col *= mix(0.74, 1.0, vig);
-
-      gl_FragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
+      gl_FragColor = vec4(max(col, 0.0), 1.0);
     }
   `,
 };

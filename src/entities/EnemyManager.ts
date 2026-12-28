@@ -1,104 +1,207 @@
 import * as THREE from 'three';
-import { ProceduralTextureSet } from '../engine/ProceduralTextures';
-import { EnemyArchetype, EnemyHudProjection, ProjectileData } from '../types';
-import { VictorianPlaza } from '../world/VictorianPlaza';
+import { PbrAssetBundle } from '../engine/PbrTextureLoader';
+import { CoverPoint, EnemyArchetype } from '../types';
+import { VictorianDistrict } from '../world/VictorianDistrict';
 import {
-  buildVictorianHumanoidRig,
+  buildVictorianEnemyRig,
   HumanoidRig,
   triggerEnemyMuzzleFlash,
+  updateEnemyHumanoidPose,
   updateEnemySniperLaser,
-  updateHumanoidPose,
 } from './HumanoidRig';
 
-export interface EnemyCallbacks {
-  onFireProjectile: (proj: ProjectileData) => void;
-  onMeleeStrike: (enemy: EnemyEntity, damage: number, range: number, parryable: boolean) => void;
-  onShockwaveSlam: (pos: THREE.Vector3, radius: number, damage: number) => void;
-  onBossPhaseTwo: (boss: EnemyEntity) => void;
-  onEnemyTeleportVfx: (pos: THREE.Vector3) => void;
-  onEnemyMuzzleVfx?: (pos: THREE.Vector3, color: number) => void;
-  onEnemyDamageSpark?: (pos: THREE.Vector3, color: number) => void;
+export interface BallisticShotEvent {
+  enemy: EnemyEntity;
+  origin: THREE.Vector3;
+  target: THREE.Vector3;
+  damage: number;
+  isSniper: boolean;
+}
+
+export interface EnemyCombatCallbacks {
+  onEnemyFireBallistic: (ev: BallisticShotEvent) => void;
+  onEnemyMeleeStrike: (enemy: EnemyEntity, damage: number, range: number) => void;
 }
 
 export interface EnemyEntity {
   id: number;
+  sector: number;
   archetype: EnemyArchetype;
   name: string;
-  subtitle: string;
   root: THREE.Group;
   rig: HumanoidRig;
   hitMeshes: THREE.Object3D[];
   position: THREE.Vector3;
   velocity: THREE.Vector3;
   knockbackVel: THREE.Vector3;
-  damageSparkTimer: number;
   hp: number;
   maxHp: number;
-  stagger: number;
-  maxStagger: number;
-  staggered: boolean;
-  staggerTimer: number;
   alive: boolean;
   dying: boolean;
   deathTimer: number;
   deathDir: number;
-  isMirage: boolean;
-  monocleMarkTimer: number;
-  bossPhase: 1 | 2;
+  alerted: boolean;
+
+  // Tactical Cover-and-Peek State Machine
+  aiState: 'idle' | 'moveToCover' | 'inCover' | 'peeking' | 'rushMelee';
+  stateTimer: number;
+  coverPoint: CoverPoint | null;
+  crouchBlend: number;
+  peekLean: number;
+  burstLeft: number;
+  burstTimer: number;
+  aimTelegraphTimer: number;
   attackCooldown: number;
-  telegraphTimer: number;
-  telegraphDuration: number;
-  pendingAttack:
-    | 'none'
-    | 'shoot'
-    | 'lunge'
-    | 'slam'
-    | 'huntsmanSnipe'
-    | 'huntsmanScatter'
-    | 'bossVolley'
-    | 'bossBlades'
-    | 'bossWaltz';
-  lungeDir: THREE.Vector3;
-  lungeActiveTimer: number;
+
   recoilTimer: number;
   meleeSwingTimer: number;
   hitFlinchTimer: number;
-  lastHitZone: 'head' | 'body' | 'core';
+  lastHitZone: 'head' | 'body';
   lowerYawOffset: number;
   stridePhase: number;
-  strafeSign: number;
-  strafeTimer: number;
   animTime: number;
   radius: number;
-  height: number;
 }
 
+/**
+ * Grounded Tactical FPS Enemy Manager:
+ * - Enemies guard progressive mission sectors, take real cover behind carriages/barricades/pews,
+ *   crouch to reload, lean/peek out to fire fast ballistic rounds (ZERO slow magic bullet-hell orbs!),
+ *   and die viscerally from lethal headshots & sabre strikes!
+ */
 export class EnemyManager {
   public readonly enemies: EnemyEntity[] = [];
   private nextId = 1;
+  private losRaycaster = new THREE.Raycaster();
 
   constructor(
     private readonly scene: THREE.Scene,
-    private readonly textures: ProceduralTextureSet,
-    private readonly plaza: VictorianPlaza,
+    private readonly pbr: PbrAssetBundle,
+    private readonly district: VictorianDistrict,
   ) {}
 
   public clearAll(): void {
+    for (const c of this.district.coverPoints) c.occupiedBy = null;
     for (const e of this.enemies) {
       this.scene.remove(e.root);
     }
     this.enemies.length = 0;
   }
 
-  public getAliveCount(): number {
-    return this.enemies.reduce((acc, e) => acc + (e.alive && !e.isMirage ? 1 : 0), 0);
+  public spawnSector(sector: number): void {
+    const specs = this.district.sectorSpawns.filter((s) => s.sector === sector);
+    for (const s of specs) {
+      this.spawnEnemy(s.archetype, s.sector, s.x, s.y, s.z);
+    }
   }
 
-  public getActiveBoss(): EnemyEntity | null {
-    return (
-      this.enemies.find((e) => e.alive && !e.isMirage && (e.archetype === 'boss' || e.archetype === 'huntsman')) ??
-      null
-    );
+  public spawnEnemy(
+    archetype: EnemyArchetype,
+    sector: number,
+    x: number,
+    y: number,
+    z: number,
+  ): EnemyEntity {
+    const id = this.nextId++;
+    const rig = buildVictorianEnemyRig(id, archetype, this.pbr);
+    rig.root.position.set(x, y, z);
+    this.scene.add(rig.root);
+
+    const meta = this.getArchetypeMeta(archetype);
+    const entity: EnemyEntity = {
+      id,
+      sector,
+      archetype,
+      name: meta.name,
+      root: rig.root,
+      rig,
+      hitMeshes: rig.hitMeshes,
+      position: rig.root.position,
+      velocity: new THREE.Vector3(),
+      knockbackVel: new THREE.Vector3(),
+      hp: meta.hp,
+      maxHp: meta.hp,
+      alive: true,
+      dying: false,
+      deathTimer: 0,
+      deathDir: Math.random() > 0.5 ? 1 : -1,
+      alerted: false,
+      aiState: 'idle',
+      stateTimer: 0.4 + Math.random() * 0.8,
+      coverPoint: null,
+      crouchBlend: 0,
+      peekLean: 0,
+      burstLeft: 0,
+      burstTimer: 0,
+      aimTelegraphTimer: 0,
+      attackCooldown: 0.8 + Math.random() * 0.8,
+      recoilTimer: 0,
+      meleeSwingTimer: 0,
+      hitFlinchTimer: 0,
+      lastHitZone: 'body',
+      lowerYawOffset: 0,
+      stridePhase: Math.random() * Math.PI * 2,
+      animTime: Math.random() * 10,
+      radius: archetype === 'enforcer' ? 0.54 : 0.44,
+    };
+
+    // Assign nearest free cover in this sector if available
+    const nearestCover = this.claimNearestCover(entity);
+    if (nearestCover && nearestCover.position.distanceTo(entity.position) < 4.5) {
+      entity.coverPoint = nearestCover;
+      entity.aiState = 'inCover';
+      entity.crouchBlend = 0.7;
+    }
+
+    this.enemies.push(entity);
+    return entity;
+  }
+
+  private getArchetypeMeta(a: EnemyArchetype): { name: string; hp: number } {
+    switch (a) {
+      case 'gunman':
+        return { name: '신디케이트 권총수', hp: 75 };
+      case 'rifleman':
+        return { name: '빅토리아 저격수', hp: 65 };
+      case 'duelist':
+        return { name: '진홍 검객', hp: 95 };
+      case 'enforcer':
+        return { name: '황동 흉갑 중보병', hp: 155 };
+      case 'commander':
+        return { name: '레이디 신더 · 지휘관', hp: 360 };
+    }
+  }
+
+  private claimNearestCover(e: EnemyEntity): CoverPoint | null {
+    let best: CoverPoint | null = null;
+    let bestDist = Infinity;
+    for (const c of this.district.coverPoints) {
+      if (c.sector !== e.sector) continue;
+      if (c.occupiedBy !== null && c.occupiedBy !== e.id) continue;
+      const d = c.position.distanceTo(e.position);
+      if (d < bestDist) {
+        bestDist = d;
+        best = c;
+      }
+    }
+    if (best) best.occupiedBy = e.id;
+    return best;
+  }
+
+  public alertSector(sector: number): void {
+    for (const e of this.enemies) {
+      if (e.alive && e.sector === sector) e.alerted = true;
+    }
+  }
+
+  public alertNearby(origin: THREE.Vector3, radius = 32): void {
+    for (const e of this.enemies) {
+      if (e.alive && e.position.distanceTo(origin) <= radius) e.alerted = true;
+    }
+  }
+
+  public getAliveInSector(sector: number): number {
+    return this.enemies.reduce((n, e) => n + (e.alive && e.sector === sector ? 1 : 0), 0);
   }
 
   public getAllHitMeshes(): THREE.Object3D[] {
@@ -113,677 +216,268 @@ export class EnemyManager {
     return this.enemies.find((e) => e.id === id);
   }
 
-  public applyMonocleMarkAll(duration = 7.0): void {
-    for (const e of this.enemies) {
-      if (e.alive) {
-        e.monocleMarkTimer = duration;
-      }
-    }
-  }
-
-  public spawnMirageDecoys(boss: EnemyEntity): void {
-    for (const side of [-1, 1]) {
-      const offsetX = boss.position.x + side * 6.5;
-      const offsetZ = boss.position.z + (Math.random() - 0.5) * 4;
-      const decoy = this.spawnEnemy('boss', offsetX, offsetZ, true);
-      decoy.bossPhase = 2;
-      this.plaza.resolveCircleCollision(decoy.position, decoy.radius);
-    }
-  }
-
-  public spawnEnemy(archetype: EnemyArchetype, x: number, z: number, isMirage = false): EnemyEntity {
-    const id = this.nextId++;
-    const rig = buildVictorianHumanoidRig(id, archetype, this.textures, isMirage);
-    rig.root.position.set(x, 0, z);
-    this.scene.add(rig.root);
-
-    const isBoss = archetype === 'boss';
-    const isHuntsman = archetype === 'huntsman';
-    const isSentinel = archetype === 'sentinel';
-    const scale = isBoss ? 1.22 : isSentinel ? 1.2 : isHuntsman ? 1.14 : 1.02;
-
-    const stats = this.getArchetypeStats(archetype);
-    const hp = isMirage ? 40 : stats.hp;
-
-    const entity: EnemyEntity = {
-      id,
-      archetype,
-      name: isMirage ? '유리 환영 분신' : stats.name,
-      subtitle: stats.subtitle,
-      root: rig.root,
-      rig,
-      hitMeshes: rig.hitMeshes,
-      position: rig.root.position,
-      velocity: new THREE.Vector3(),
-      knockbackVel: new THREE.Vector3(),
-      damageSparkTimer: 0.4 + Math.random() * 0.4,
-      hp,
-      maxHp: hp,
-      stagger: 0,
-      maxStagger: stats.stagger,
-      staggered: false,
-      staggerTimer: 0,
-      alive: true,
-      dying: false,
-      deathTimer: 0,
-      deathDir: Math.random() > 0.5 ? 1 : -1,
-      isMirage,
-      monocleMarkTimer: 0,
-      bossPhase: 1,
-      attackCooldown: 1.0 + Math.random() * 0.9,
-      telegraphTimer: 0,
-      telegraphDuration: 0.55,
-      pendingAttack: 'none',
-      lungeDir: new THREE.Vector3(),
-      lungeActiveTimer: 0,
-      recoilTimer: 0,
-      meleeSwingTimer: 0,
-      hitFlinchTimer: 0,
-      lastHitZone: 'body',
-      lowerYawOffset: 0,
-      stridePhase: Math.random() * Math.PI * 2,
-      strafeSign: Math.random() > 0.5 ? 1 : -1,
-      strafeTimer: 1.5 + Math.random() * 2,
-      animTime: Math.random() * 10,
-      radius: isBoss ? 0.85 : isSentinel ? 0.72 : isHuntsman ? 0.65 : 0.55,
-      height: 2.08 * scale,
-    };
-
-    this.enemies.push(entity);
-    return entity;
-  }
-
-  private getArchetypeStats(a: EnemyArchetype): { name: string; subtitle: string; hp: number; stagger: number } {
-    switch (a) {
-      case 'marksman':
-        return { name: '황금 가면 저격수', subtitle: 'Gilded Marksman', hp: 105, stagger: 70 };
-      case 'duelist':
-        return { name: '진홍의 마리오네트', subtitle: 'Crimson Blade Duelist', hp: 130, stagger: 65 };
-      case 'sentinel':
-        return { name: '실버리움 기사 인형', subtitle: 'Aegis Automaton', hp: 255, stagger: 120 };
-      case 'huntsman':
-        return {
-          name: '시계태엽 사냥꾼 크로노스',
-          subtitle: '은빛 탄환의 추적자 · Clockwork Huntsman',
-          hp: 760,
-          stagger: 165,
-        };
-      case 'boss':
-        return {
-          name: '레이디 신더',
-          subtitle: '유리구두의 공작부인 · The Glass Slipper Duchess',
-          hp: 1450,
-          stagger: 220,
-        };
-    }
+  public hasLineOfSight(from: THREE.Vector3, to: THREE.Vector3): boolean {
+    const dir = to.clone().sub(from);
+    const dist = dir.length();
+    if (dist < 0.4) return true;
+    dir.divideScalar(dist);
+    this.losRaycaster.set(from, dir);
+    this.losRaycaster.near = 0.25;
+    this.losRaycaster.far = dist - 0.35;
+    const hits = this.losRaycaster.intersectObjects(this.district.bulletBlockMeshes, false);
+    return hits.length === 0;
   }
 
   public applyDamage(
-    enemy: EnemyEntity,
+    e: EnemyEntity,
     damage: number,
-    staggerDamage: number,
-    callbacks: EnemyCallbacks,
-    hitZone: 'head' | 'body' | 'core' = 'body',
-  ): { killed: boolean; newlyStaggered: boolean; bossPhaseChanged: boolean } {
-    if (!enemy.alive) return { killed: false, newlyStaggered: false, bossPhaseChanged: false };
+    hitZone: 'head' | 'body',
+  ): { killed: boolean } {
+    if (!e.alive) return { killed: false };
+    e.alerted = true;
+    this.alertSector(e.sector);
+    e.hp = Math.max(0, e.hp - damage);
+    e.hitFlinchTimer = 0.2;
+    e.lastHitZone = hitZone;
 
-    enemy.hp = Math.max(0, enemy.hp - damage);
-    enemy.hitFlinchTimer = 0.22;
-    enemy.lastHitZone = hitZone;
-
-    let bossPhaseChanged = false;
-    if (
-      enemy.archetype === 'boss' &&
-      !enemy.isMirage &&
-      enemy.bossPhase === 1 &&
-      enemy.hp > 0 &&
-      enemy.hp <= enemy.maxHp * 0.5
-    ) {
-      enemy.bossPhase = 2;
-      bossPhaseChanged = true;
-      this.spawnMirageDecoys(enemy);
-      callbacks.onBossPhaseTwo(enemy);
-    }
-
-    let newlyStaggered = false;
-    if (!enemy.staggered && !enemy.isMirage && enemy.hp > 0) {
-      enemy.stagger = Math.min(enemy.maxStagger, enemy.stagger + staggerDamage);
-      if (enemy.stagger >= enemy.maxStagger) {
-        enemy.staggered = true;
-        enemy.staggerTimer = enemy.archetype === 'boss' || enemy.archetype === 'huntsman' ? 4.8 : 5.5;
-        enemy.telegraphTimer = 0;
-        enemy.pendingAttack = 'none';
-        enemy.lungeActiveTimer = 0;
-        newlyStaggered = true;
+    if (e.hp <= 0) {
+      e.alive = false;
+      e.dying = true;
+      e.deathTimer = 0;
+      if (e.coverPoint && e.coverPoint.occupiedBy === e.id) {
+        e.coverPoint.occupiedBy = null;
+        e.coverPoint = null;
       }
+      updateEnemySniperLaser(e.rig, false, e.position, 0);
+      return { killed: true };
     }
-
-    if (enemy.hp <= 0) {
-      enemy.alive = false;
-      enemy.dying = true;
-      enemy.deathTimer = 0;
-      enemy.telegraphTimer = 0;
-      enemy.pendingAttack = 'none';
-      enemy.lungeActiveTimer = 0;
-
-      // Real Lady Cinder falling shatters any remaining Mirage decoys cleanly!
-      if (enemy.archetype === 'boss' && !enemy.isMirage) {
-        for (const other of this.enemies) {
-          if (other.alive && other.isMirage) {
-            other.alive = false;
-            other.dying = true;
-            other.deathTimer = 0.45;
-          }
-        }
-      }
-      return { killed: true, newlyStaggered: false, bossPhaseChanged };
-    }
-
-    return { killed: false, newlyStaggered, bossPhaseChanged };
+    return { killed: false };
   }
 
-  public forceParryStagger(enemy: EnemyEntity): void {
-    if (!enemy.alive || enemy.isMirage) return;
-    enemy.telegraphTimer = 0;
-    enemy.pendingAttack = 'none';
-    enemy.lungeActiveTimer = 0;
-    enemy.hitFlinchTimer = 0.22;
-    if (enemy.archetype === 'boss' || enemy.archetype === 'huntsman') {
-      enemy.stagger = Math.min(enemy.maxStagger, enemy.stagger + 115);
-      if (enemy.stagger >= enemy.maxStagger) {
-        enemy.staggered = true;
-        enemy.staggerTimer = 5.2;
-      }
-    } else {
-      enemy.stagger = enemy.maxStagger;
-      enemy.staggered = true;
-      enemy.staggerTimer = 5.5;
-    }
-  }
-
-  public findBestExecutionTarget(playerPos: THREE.Vector3, lookDir: THREE.Vector3): EnemyEntity | null {
-    let best: EnemyEntity | null = null;
-    let bestScore = Infinity;
-
-    for (const e of this.enemies) {
-      if (!e.alive || !e.staggered || e.isMirage) continue;
-      const toEnemy = new THREE.Vector3().subVectors(e.position, playerPos);
-      toEnemy.y = 0;
-      const dist = toEnemy.length();
-      if (dist > 6.8) continue;
-      toEnemy.normalize();
-      const dot = toEnemy.dot(new THREE.Vector3(lookDir.x, 0, lookDir.z).normalize());
-      if (dot < 0.42) continue;
-      const score = dist * (1.4 - dot);
-      if (score < bestScore) {
-        bestScore = score;
-        best = e;
-      }
-    }
-    return best;
-  }
-
-  public update(dt: number, playerPos: THREE.Vector3, callbacks: EnemyCallbacks): void {
+  public update(
+    dt: number,
+    playerEyePos: THREE.Vector3,
+    callbacks: EnemyCombatCallbacks,
+  ): void {
     for (let i = this.enemies.length - 1; i >= 0; i--) {
       const e = this.enemies[i];
       e.animTime += dt;
 
-      // Dramatic collapsing death animation instead of instant pop-out!
       if (e.dying) {
         e.deathTimer += dt;
-        updateHumanoidPose(e.rig, {
-          archetype: e.archetype,
+        // Brief knockback slide onto wet cobblestone
+        if (e.knockbackVel.lengthSq() > 0.04) {
+          e.position.addScaledVector(e.knockbackVel, dt);
+          e.knockbackVel.multiplyScalar(Math.exp(-dt * 9));
+          this.district.resolveCircleCollision(e.position, e.radius, e.position.y);
+        }
+        updateEnemyHumanoidPose(e.rig, e.archetype, {
           dt,
           animTime: e.animTime,
-          localMoveX: 0,
-          localMoveZ: 0,
-          moveSpeed: 0,
-          staggered: false,
-          dead: true,
-          deathTimer: e.deathTimer,
-          deathDir: e.deathDir,
-          telegraphing: false,
-          telegraphProgress: 0,
-          pendingAttack: 'none',
-          lungeActive: false,
+          stridePhase: e.stridePhase,
+          speed: 0,
+          crouchBlend: 0,
+          peekLean: 0,
+          lowerYawOffset: 0,
+          aimPitch: 0,
           recoilTimer: 0,
           meleeSwingTimer: 0,
           hitFlinchTimer: 0,
           lastHitZone: e.lastHitZone,
-          bossPhase: e.bossPhase,
-          lowerYawOffset: e.lowerYawOffset,
-          stridePhase: e.stridePhase,
+          telegraphing: false,
+          dying: true,
+          deathTimer: e.deathTimer,
+          deathDir: e.deathDir,
         });
-        updateEnemySniperLaser(e.rig, false, 0, playerPos, e.archetype === 'huntsman');
-        // Smooth dissolve after hitting cobblestones
-        if (e.deathTimer > 0.58) {
-          const fade = Math.max(0, 1 - (e.deathTimer - 0.58) / 0.34);
-          e.root.scale.setScalar(fade * (e.archetype === 'boss' ? 1.22 : 1.02));
-        }
-        if (e.deathTimer >= 0.92) {
+        // Keep fallen bodies on the rain-slicked street for 14 seconds for real FPS battlefield weight!
+        if (e.deathTimer > 14) {
           this.scene.remove(e.root);
           this.enemies.splice(i, 1);
         }
         continue;
       }
 
-      if (!e.alive) continue;
-
-      if (e.monocleMarkTimer > 0) e.monocleMarkTimer = Math.max(0, e.monocleMarkTimer - dt);
       if (e.recoilTimer > 0) e.recoilTimer = Math.max(0, e.recoilTimer - dt);
       if (e.meleeSwingTimer > 0) e.meleeSwingTimer = Math.max(0, e.meleeSwingTimer - dt);
       if (e.hitFlinchTimer > 0) e.hitFlinchTimer = Math.max(0, e.hitFlinchTimer - dt);
-
-      // Integrate directional bullet impact knockback smoothly against arena colliders!
-      if (e.knockbackVel.lengthSq() > 0.002) {
-        e.position.addScaledVector(e.knockbackVel, dt);
-        e.knockbackVel.multiplyScalar(Math.max(0, 1 - dt * 9.5));
-        this.plaza.resolveCircleCollision(e.position, e.radius);
-      } else {
-        e.knockbackVel.set(0, 0, 0);
-      }
-
-      // Damaged low-HP clockwork / Silverium mechanical sparks!
-      if (!e.isMirage && e.hp > 0 && e.hp < e.maxHp * 0.42) {
-        e.damageSparkTimer -= dt;
-        if (e.damageSparkTimer <= 0) {
-          e.damageSparkTimer = e.archetype === 'boss' ? 0.35 : 0.62 + Math.random() * 0.5;
-          const sparkPos = e.position.clone().add(
-            new THREE.Vector3((Math.random() - 0.5) * 0.45, 1.05 + Math.random() * 0.55, (Math.random() - 0.5) * 0.45),
-          );
-          callbacks.onEnemyDamageSpark?.(
-            sparkPos,
-            e.archetype === 'boss' ? 0xff7090 : e.archetype === 'huntsman' ? 0x56f5d8 : 0x76d6ff,
-          );
-        }
-      }
+      if (e.attackCooldown > 0) e.attackCooldown = Math.max(0, e.attackCooldown - dt);
 
       const prevX = e.position.x;
       const prevZ = e.position.z;
 
-      const toPlayer = new THREE.Vector3().subVectors(playerPos, e.position);
-      const horizDist = Math.hypot(toPlayer.x, toPlayer.z);
-      const targetYaw = Math.atan2(toPlayer.x, toPlayer.z);
+      const enemyEye = new THREE.Vector3(e.position.x, e.position.y + 1.56 - e.crouchBlend * 0.35, e.position.z);
+      const toPlayer = playerEyePos.clone().sub(enemyEye);
+      const horizDist = Math.hypot(playerEyePos.x - e.position.x, playerEyePos.z - e.position.z);
+      const targetYaw = Math.atan2(playerEyePos.x - e.position.x, playerEyePos.z - e.position.z);
 
-      if (e.staggered) {
-        e.staggerTimer -= dt;
-        if (e.staggerTimer <= 0) {
-          e.staggered = false;
-          e.stagger = 0;
+      // Alert automatically if player approaches within sight range
+      if (!e.alerted && horizDist < 34 && this.hasLineOfSight(enemyEye, playerEyePos)) {
+        e.alerted = true;
+        this.alertSector(e.sector);
+      }
+
+      let desiredCrouch = 0;
+      let desiredPeek = 0;
+      let moveTarget: THREE.Vector3 | null = null;
+      let moveSpeed = e.archetype === 'duelist' ? 5.8 : e.archetype === 'commander' ? 4.8 : 3.7;
+      let telegraphing = false;
+
+      if (!e.alerted) {
+        desiredCrouch = e.coverPoint ? 0.45 : 0;
+      } else if (e.archetype === 'duelist') {
+        // Aggressive flanking trenchcoat sabre assassin
+        e.aiState = 'rushMelee';
+        if (horizDist > 2.2) {
+          moveTarget = new THREE.Vector3(playerEyePos.x, e.position.y, playerEyePos.z);
+        } else if (e.attackCooldown <= 0) {
+          e.meleeSwingTimer = 0.32;
+          e.attackCooldown = 1.05;
+          callbacks.onEnemyMeleeStrike(e, 24, 2.7);
         }
       } else {
-        // Smooth aim rotation toward player
-        let deltaYaw = targetYaw - e.root.rotation.y;
-        while (deltaYaw > Math.PI) deltaYaw -= Math.PI * 2;
-        while (deltaYaw < -Math.PI) deltaYaw += Math.PI * 2;
-        e.root.rotation.y += deltaYaw * Math.min(1, dt * 9.0);
+        // Tactical FPS Cover-and-Peek Firefight AI!
+        e.stateTimer -= dt;
 
-        if (e.lungeActiveTimer > 0) {
-          e.lungeActiveTimer -= dt;
-          const lungeSpd = e.archetype === 'boss' ? 19.5 : 15.5;
-          e.position.addScaledVector(e.lungeDir, lungeSpd * dt);
-          this.plaza.resolveCircleCollision(e.position, e.radius);
+        if (!e.coverPoint && e.aiState !== 'moveToCover') {
+          e.coverPoint = this.claimNearestCover(e);
+        }
 
-          if (horizDist < (e.archetype === 'boss' ? 2.65 : 2.25)) {
-            e.lungeActiveTimer = 0;
-            e.meleeSwingTimer = 0.42;
-            callbacks.onMeleeStrike(e, e.archetype === 'boss' ? 22 : 16, 3.0, true);
+        if (e.coverPoint && e.position.distanceTo(e.coverPoint.position) > 1.05 && e.aiState !== 'peeking') {
+          e.aiState = 'moveToCover';
+          moveTarget = e.coverPoint.position;
+        } else if (e.aiState === 'moveToCover' || e.aiState === 'idle') {
+          e.aiState = 'inCover';
+          e.stateTimer = 0.7 + Math.random() * 0.9;
+        }
+
+        if (e.aiState === 'inCover') {
+          desiredCrouch = 1.0;
+          desiredPeek = 0;
+          if (e.stateTimer <= 0 && e.attackCooldown <= 0) {
+            e.aiState = 'peeking';
+            e.aimTelegraphTimer = e.archetype === 'rifleman' ? 0.62 : 0.34;
+            e.burstLeft = e.archetype === 'rifleman' ? 1 : e.archetype === 'commander' ? 4 : 2;
+            e.burstTimer = 0;
+            e.stateTimer = e.archetype === 'rifleman' ? 1.55 : 2.1;
           }
-        } else if (e.telegraphTimer > 0) {
-          e.telegraphTimer -= dt;
-          if (e.telegraphTimer <= 0) {
-            this.executePendingAttack(e, playerPos, callbacks);
-          }
-        } else {
-          // Tactical Victorian Strafe & Positioning AI
-          e.strafeTimer -= dt;
-          if (e.strafeTimer <= 0) {
-            e.strafeTimer = 1.4 + Math.random() * 1.8;
-            e.strafeSign *= -1;
-          }
-
-          const forward = new THREE.Vector3(toPlayer.x, 0, toPlayer.z).normalize();
-          const right = new THREE.Vector3(-forward.z, 0, forward.x);
-
-          let moveSpeed = 3.8;
-          const moveVec = new THREE.Vector3();
-
-          if (e.archetype === 'marksman') {
-            moveSpeed = 3.4;
-            if (horizDist > 16) moveVec.add(forward);
-            else if (horizDist < 9.5) moveVec.addScaledVector(forward, -0.8);
-            moveVec.addScaledVector(right, e.strafeSign * 0.85);
-          } else if (e.archetype === 'huntsman') {
-            moveSpeed = 5.6;
-            if (horizDist > 18) moveVec.add(forward);
-            else if (horizDist < 10.5) moveVec.addScaledVector(forward, -0.75);
-            moveVec.addScaledVector(right, e.strafeSign * 1.0);
-          } else if (e.archetype === 'duelist') {
-            moveSpeed = 5.4;
-            if (horizDist > 5.8) moveVec.add(forward);
-            moveVec.addScaledVector(right, e.strafeSign * 0.72);
-          } else if (e.archetype === 'sentinel') {
-            moveSpeed = 2.65;
-            if (horizDist > 3.6) moveVec.add(forward);
-            moveVec.addScaledVector(right, e.strafeSign * 0.25);
-          } else {
-            moveSpeed = e.bossPhase === 2 ? 6.2 : 4.7;
-            if (horizDist > 13.5) moveVec.add(forward);
-            else if (horizDist < 6.5) moveVec.addScaledVector(forward, -0.55);
-            moveVec.addScaledVector(right, e.strafeSign * 0.95);
+        } else if (e.aiState === 'peeking') {
+          desiredCrouch = 0.08;
+          if (e.coverPoint) {
+            // Lean sideways out around cover edge!
+            desiredPeek = e.coverPoint.peekOffset.x >= 0 ? 1 : -1;
           }
 
-          if (moveVec.lengthSq() > 0.01) {
-            moveVec.normalize();
-            e.position.addScaledVector(moveVec, moveSpeed * dt);
-          }
+          if (e.aimTelegraphTimer > 0) {
+            e.aimTelegraphTimer -= dt;
+            telegraphing = true;
+          } else if (e.burstLeft > 0) {
+            e.burstTimer -= dt;
+            if (e.burstTimer <= 0) {
+              const muzzlePos = new THREE.Vector3();
+              e.rig.muzzlePoint.getWorldPosition(muzzlePos);
 
-          for (const other of this.enemies) {
-            if (other === e || !other.alive) continue;
-            const dx = e.position.x - other.position.x;
-            const dz = e.position.z - other.position.z;
-            const dSq = dx * dx + dz * dz;
-            const minSep = e.radius + other.radius + 0.85;
-            if (dSq < minSep * minSep && dSq > 1e-4) {
-              const d = Math.sqrt(dSq);
-              e.position.x += (dx / d) * (minSep - d) * dt * 4;
-              e.position.z += (dz / d) * (minSep - d) * dt * 4;
+              if (this.hasLineOfSight(muzzlePos, playerEyePos)) {
+                triggerEnemyMuzzleFlash(e.rig);
+                e.recoilTimer = 0.16;
+                callbacks.onEnemyFireBallistic({
+                  enemy: e,
+                  origin: muzzlePos,
+                  target: playerEyePos.clone(),
+                  damage: e.archetype === 'rifleman' ? 26 : e.archetype === 'commander' ? 15 : 13,
+                  isSniper: e.archetype === 'rifleman',
+                });
+              }
+              e.burstLeft--;
+              e.burstTimer = e.archetype === 'commander' ? 0.18 : 0.34;
             }
           }
 
-          this.plaza.resolveCircleCollision(e.position, e.radius);
-
-          e.attackCooldown -= dt;
-          if (e.attackCooldown <= 0) {
-            this.beginAttackTelegraph(e, horizDist, callbacks);
+          if (e.burstLeft <= 0 && e.stateTimer <= 0.4) {
+            e.aiState = 'inCover';
+            e.attackCooldown = e.archetype === 'rifleman' ? 1.7 : e.archetype === 'commander' ? 0.9 : 1.25;
+            e.stateTimer = 1.1 + Math.random() * 0.9;
           }
         }
       }
 
-      // Compute true world velocity -> local character axes for independent Lower-Body Gait Kinematics!
-      const safeDt = Math.max(dt, 0.001);
-      const vx = (e.position.x - prevX) / safeDt;
-      const vz = (e.position.z - prevZ) / safeDt;
+      // Smoothly move toward tactical destination (or knockback)
+      if (moveTarget) {
+        const dx = moveTarget.x - e.position.x;
+        const dz = moveTarget.z - e.position.z;
+        const d = Math.hypot(dx, dz);
+        if (d > 0.2) {
+          const step = Math.min(d, moveSpeed * dt);
+          e.position.x += (dx / d) * step;
+          e.position.z += (dz / d) * step;
+        }
+      }
+
+      if (e.knockbackVel.lengthSq() > 0.01) {
+        e.position.addScaledVector(e.knockbackVel, dt);
+        e.knockbackVel.multiplyScalar(Math.exp(-dt * 10));
+      }
+
+      this.district.resolveCircleCollision(e.position, e.radius, e.position.y);
+      const targetFloorY = this.district.getFloorHeightAt(e.position.x, e.position.z, e.position.y);
+      e.position.y = THREE.MathUtils.lerp(e.position.y, targetFloorY, Math.min(1, dt * 14));
+
+      // Smooth facing toward player when alerted
+      if (e.alerted) {
+        let diff = targetYaw - e.root.rotation.y;
+        while (diff > Math.PI) diff -= Math.PI * 2;
+        while (diff < -Math.PI) diff += Math.PI * 2;
+        e.root.rotation.y += diff * Math.min(1, dt * 9);
+      }
+
+      // Observed velocity for lower-body gait separation
+      const vx = (e.position.x - prevX) / Math.max(dt, 0.001);
+      const vz = (e.position.z - prevZ) / Math.max(dt, 0.001);
+      const obsSpeed = Math.hypot(vx, vz);
       e.velocity.set(vx, 0, vz);
-      const actualSpeed = Math.hypot(vx, vz);
+      if (obsSpeed > 0.35) {
+        e.stridePhase += dt * (4.5 + obsSpeed * 1.65);
+        const moveYaw = Math.atan2(vx, vz);
+        let rel = moveYaw - e.root.rotation.y;
+        while (rel > Math.PI) rel -= Math.PI * 2;
+        while (rel < -Math.PI) rel += Math.PI * 2;
+        e.lowerYawOffset = THREE.MathUtils.lerp(
+          e.lowerYawOffset,
+          THREE.MathUtils.clamp(rel, -1.05, 1.05),
+          Math.min(1, dt * 10),
+        );
+      } else {
+        e.lowerYawOffset = THREE.MathUtils.lerp(e.lowerYawOffset, 0, Math.min(1, dt * 8));
+      }
 
-      const sinY = Math.sin(e.root.rotation.y);
-      const cosY = Math.cos(e.root.rotation.y);
-      // Forward axis of character root is (+sinY, +cosY), Right axis is (+cosY, -sinY)
-      const localMoveZ = vx * sinY + vz * cosY;
-      const localMoveX = vx * cosY - vz * sinY;
+      e.crouchBlend = THREE.MathUtils.lerp(e.crouchBlend, desiredCrouch, Math.min(1, dt * 9));
+      e.peekLean = THREE.MathUtils.lerp(e.peekLean, desiredPeek, Math.min(1, dt * 9));
 
-      const teleProg = e.telegraphDuration > 0 ? 1 - e.telegraphTimer / e.telegraphDuration : 0;
-      const animOut = updateHumanoidPose(e.rig, {
-        archetype: e.archetype,
+      const aimPitch = THREE.MathUtils.clamp(-Math.atan2(toPlayer.y, Math.max(1, horizDist)), -0.65, 0.65);
+
+      updateEnemyHumanoidPose(e.rig, e.archetype, {
         dt,
         animTime: e.animTime,
-        localMoveX,
-        localMoveZ,
-        moveSpeed: actualSpeed,
-        staggered: e.staggered,
-        dead: false,
-        deathTimer: 0,
-        deathDir: e.deathDir,
-        telegraphing: e.telegraphTimer > 0,
-        telegraphProgress: teleProg,
-        pendingAttack: e.pendingAttack,
-        lungeActive: e.lungeActiveTimer > 0,
+        stridePhase: e.stridePhase,
+        speed: obsSpeed,
+        crouchBlend: e.crouchBlend,
+        peekLean: e.peekLean,
+        lowerYawOffset: e.lowerYawOffset,
+        aimPitch,
         recoilTimer: e.recoilTimer,
         meleeSwingTimer: e.meleeSwingTimer,
         hitFlinchTimer: e.hitFlinchTimer,
         lastHitZone: e.lastHitZone,
-        bossPhase: e.bossPhase,
-        lowerYawOffset: e.lowerYawOffset,
-        stridePhase: e.stridePhase,
+        telegraphing,
+        dying: false,
+        deathTimer: 0,
+        deathDir: e.deathDir,
       });
-      e.lowerYawOffset = animOut.lowerYawOffset;
-      e.stridePhase = animOut.stridePhase;
 
-      // Project CoD Sniper Targeting Laser from barrel tip directly onto player during Marksman/Huntsman aim telegraph!
-      const showLaser =
-        !e.staggered &&
-        e.telegraphTimer > 0 &&
-        (e.pendingAttack === 'shoot' || e.pendingAttack === 'huntsmanSnipe' || e.pendingAttack === 'huntsmanScatter') &&
-        (e.archetype === 'marksman' || e.archetype === 'huntsman');
-      const laserTarget = new THREE.Vector3(playerPos.x, playerPos.y - 0.16, playerPos.z);
-      updateEnemySniperLaser(e.rig, showLaser, teleProg, laserTarget, e.archetype === 'huntsman');
-    }
-  }
-
-  private beginAttackTelegraph(e: EnemyEntity, dist: number, callbacks: EnemyCallbacks): void {
-    if (e.archetype === 'marksman') {
-      e.pendingAttack = 'shoot';
-      e.telegraphDuration = 0.56;
-      e.telegraphTimer = e.telegraphDuration;
-      e.attackCooldown = 2.15 + Math.random() * 0.7;
-    } else if (e.archetype === 'duelist') {
-      if (dist < 10.5) {
-        e.pendingAttack = 'lunge';
-        e.telegraphDuration = 0.48;
-        e.telegraphTimer = e.telegraphDuration;
-        e.attackCooldown = 1.9 + Math.random() * 0.6;
-      } else {
-        e.attackCooldown = 0.4;
-      }
-    } else if (e.archetype === 'sentinel') {
-      if (dist < 5.6) {
-        e.pendingAttack = 'slam';
-        e.telegraphDuration = 0.72;
-        e.telegraphTimer = e.telegraphDuration;
-        e.attackCooldown = 2.6;
-      } else {
-        e.pendingAttack = 'shoot';
-        e.telegraphDuration = 0.65;
-        e.telegraphTimer = e.telegraphDuration;
-        e.attackCooldown = 2.8;
-      }
-    } else if (e.archetype === 'huntsman') {
-      const roll = Math.random();
-      if (roll < 0.34) {
-        callbacks.onEnemyTeleportVfx(e.position.clone().add(new THREE.Vector3(0, 1.2, 0)));
-        const angle = Math.atan2(e.position.z, e.position.x) + (Math.random() > 0.5 ? 1.15 : -1.15);
-        e.position.set(Math.cos(angle) * 14.5, 0, Math.sin(angle) * 14.5);
-        this.plaza.resolveCircleCollision(e.position, e.radius);
-        callbacks.onEnemyTeleportVfx(e.position.clone().add(new THREE.Vector3(0, 1.2, 0)));
-      }
-      if (roll < 0.52) {
-        e.pendingAttack = 'huntsmanSnipe';
-        e.telegraphDuration = 0.7;
-      } else {
-        e.pendingAttack = 'huntsmanScatter';
-        e.telegraphDuration = 0.52;
-      }
-      e.telegraphTimer = e.telegraphDuration;
-      e.attackCooldown = 1.85;
-    } else {
-      // BOSS: Lady Cinder (or Mirage Decoy)
-      const roll = Math.random();
-      if (!e.isMirage && e.bossPhase === 2 && roll < 0.24) {
-        callbacks.onEnemyTeleportVfx(e.position.clone().add(new THREE.Vector3(0, 1.2, 0)));
-        const angle = Math.random() * Math.PI * 2;
-        e.position.set(Math.cos(angle) * 14, 0, Math.sin(angle) * 14);
-        this.plaza.resolveCircleCollision(e.position, e.radius);
-        callbacks.onEnemyTeleportVfx(e.position.clone().add(new THREE.Vector3(0, 1.2, 0)));
-      }
-
-      if (e.isMirage) {
-        e.pendingAttack = 'shoot';
-        e.telegraphDuration = 0.62;
-        e.attackCooldown = 2.8;
-      } else if (dist < 13 && roll < 0.42) {
-        e.pendingAttack = 'bossWaltz';
-        e.telegraphDuration = e.bossPhase === 2 ? 0.52 : 0.62;
-        e.attackCooldown = e.bossPhase === 2 ? 1.55 : 2.15;
-      } else if (roll < 0.74) {
-        e.pendingAttack = 'bossVolley';
-        e.telegraphDuration = 0.54;
-        e.attackCooldown = e.bossPhase === 2 ? 1.55 : 2.15;
-      } else {
-        e.pendingAttack = 'bossBlades';
-        e.telegraphDuration = 0.64;
-        e.attackCooldown = e.bossPhase === 2 ? 1.55 : 2.15;
-      }
-      e.telegraphTimer = e.telegraphDuration;
-    }
-  }
-
-  private executePendingAttack(e: EnemyEntity, playerPos: THREE.Vector3, callbacks: EnemyCallbacks): void {
-    const attack = e.pendingAttack;
-    e.pendingAttack = 'none';
-
-    // Read real world muzzle position from the enemy's sculpted barrel tip!
-    e.root.updateMatrixWorld(true);
-    const origin = new THREE.Vector3();
-    e.rig.muzzleRight.getWorldPosition(origin);
-    const target = playerPos.clone().add(new THREE.Vector3(0, -0.15, 0));
-    const dir = new THREE.Vector3().subVectors(target, origin).normalize();
-
-    if (attack === 'shoot') {
-      const color = e.isMirage ? 0x8be8ff : e.archetype === 'sentinel' ? 0x76d6ff : 0xff627a;
-      e.recoilTimer = 0.3;
-      triggerEnemyMuzzleFlash(e.rig, false);
-      callbacks.onEnemyMuzzleVfx?.(origin, color);
-      this.spawnEnemyProjectile(
-        origin,
-        dir,
-        e.archetype === 'sentinel' ? 23 : 27,
-        e.isMirage ? 8 : e.archetype === 'sentinel' ? 16 : 12,
-        color,
-        e.id,
-        callbacks,
-      );
-    } else if (attack === 'huntsmanSnipe') {
-      e.recoilTimer = 0.34;
-      triggerEnemyMuzzleFlash(e.rig, false);
-      callbacks.onEnemyMuzzleVfx?.(origin, 0x56f5d8);
-      this.spawnEnemyProjectile(origin, dir, 35, 22, 0x56f5d8, e.id, callbacks, true);
-    } else if (attack === 'huntsmanScatter') {
-      e.recoilTimer = 0.32;
-      triggerEnemyMuzzleFlash(e.rig, false);
-      callbacks.onEnemyMuzzleVfx?.(origin, 0xffcc66);
-      for (const offset of [-0.11, 0, 0.11]) {
-        const shotDir = dir.clone().applyAxisAngle(new THREE.Vector3(0, 1, 0), offset);
-        this.spawnEnemyProjectile(origin, shotDir, 26, 13, 0xffcc66, e.id, callbacks);
-      }
-    } else if (attack === 'lunge' || attack === 'bossWaltz') {
-      e.lungeDir.set(playerPos.x - e.position.x, 0, playerPos.z - e.position.z).normalize();
-      e.lungeActiveTimer = attack === 'bossWaltz' ? 0.44 : 0.36;
-    } else if (attack === 'slam') {
-      e.meleeSwingTimer = 0.42;
-      callbacks.onShockwaveSlam(e.position.clone(), 5.8, 20);
-    } else if (attack === 'bossVolley') {
-      e.recoilTimer = 0.32;
-      triggerEnemyMuzzleFlash(e.rig, false);
-      triggerEnemyMuzzleFlash(e.rig, true);
-      callbacks.onEnemyMuzzleVfx?.(origin, 0xff5a7a);
-      const shots = e.bossPhase === 2 ? 5 : 3;
-      const spreadStep = 0.085;
-      for (let i = 0; i < shots; i++) {
-        const offset = (i - (shots - 1) / 2) * spreadStep;
-        const shotDir = dir.clone().applyAxisAngle(new THREE.Vector3(0, 1, 0), offset);
-        this.spawnEnemyProjectile(origin, shotDir, 25, 13, 0xff5a7a, e.id, callbacks);
-      }
-    } else if (attack === 'bossBlades') {
-      e.meleeSwingTimer = 0.36;
-      const count = e.bossPhase === 2 ? 4 : 3;
-      for (let i = 0; i < count; i++) {
-        const sideOffset = (i - (count - 1) / 2) * 1.1;
-        const right = new THREE.Vector3(-dir.z, 0, dir.x);
-        const startPos = origin.clone().addScaledVector(right, sideOffset).add(new THREE.Vector3(0, 0.55, 0));
-        const bladeDir = new THREE.Vector3().subVectors(target, startPos).normalize();
-        this.spawnEnemyProjectile(startPos, bladeDir, 24, 15, 0x9ceeff, e.id, callbacks, true);
+      // Live sniper targeting laser during rifleman aim telegraph
+      if (e.archetype === 'rifleman') {
+        const laserOn = telegraphing && this.hasLineOfSight(enemyEye, playerEyePos);
+        updateEnemySniperLaser(e.rig, laserOn, playerEyePos, 0.52);
       }
     }
-  }
-
-  private spawnEnemyProjectile(
-    origin: THREE.Vector3,
-    dir: THREE.Vector3,
-    speed: number,
-    damage: number,
-    color: number,
-    ownerId: number,
-    callbacks: EnemyCallbacks,
-    isCrystalBlade = false,
-  ): void {
-    const group = new THREE.Group();
-    group.position.copy(origin);
-
-    const core = new THREE.Mesh(
-      isCrystalBlade ? new THREE.ConeGeometry(0.08, 0.85, 4) : new THREE.SphereGeometry(0.11, 8, 8),
-      new THREE.MeshBasicMaterial({ color: 0xffffff }),
-    );
-    if (isCrystalBlade) core.rotation.x = Math.PI / 2;
-    group.add(core);
-
-    const aura = new THREE.Mesh(
-      isCrystalBlade ? new THREE.ConeGeometry(0.16, 1.05, 4) : new THREE.SphereGeometry(0.22, 8, 8),
-      new THREE.MeshBasicMaterial({
-        color,
-        transparent: true,
-        opacity: 0.72,
-        blending: THREE.AdditiveBlending,
-        depthWrite: false,
-      }),
-    );
-    if (isCrystalBlade) aura.rotation.x = Math.PI / 2;
-    group.add(aura);
-
-    group.lookAt(origin.clone().add(dir));
-    this.scene.add(group);
-
-    callbacks.onFireProjectile({
-      mesh: group,
-      position: group.position,
-      velocity: dir.clone().multiplyScalar(speed),
-      fromPlayer: false,
-      deflected: false,
-      damage,
-      staggerDamage: 45,
-      parryable: true,
-      life: 4.5,
-      ownerId,
-      color,
-    });
-  }
-
-  public projectHudBars(camera: THREE.Camera, width: number, height: number): EnemyHudProjection[] {
-    const out: EnemyHudProjection[] = [];
-    const worldHead = new THREE.Vector3();
-
-    for (const e of this.enemies) {
-      if (!e.alive) continue;
-      if ((e.archetype === 'boss' || e.archetype === 'huntsman') && !e.isMirage && e.monocleMarkTimer <= 0) {
-        continue;
-      }
-      worldHead.copy(e.position);
-      worldHead.y += e.height + 0.38;
-      const dist = camera.position.distanceTo(worldHead);
-      worldHead.project(camera);
-
-      const visible =
-        worldHead.z >= -1 &&
-        worldHead.z <= 1 &&
-        Math.abs(worldHead.x) <= 0.92 &&
-        Math.abs(worldHead.y) <= 0.9 &&
-        dist < 38;
-      out.push({
-        id: e.id,
-        name: e.name,
-        archetype: e.archetype,
-        screenX: (worldHead.x * 0.5 + 0.5) * width,
-        screenY: (-worldHead.y * 0.5 + 0.5) * height,
-        visible,
-        hpRatio: e.hp / e.maxHp,
-        staggerRatio: e.stagger / e.maxStagger,
-        staggered: e.staggered,
-        telegraphing: e.telegraphTimer > 0,
-        isMirage: e.isMirage,
-        marked: e.monocleMarkTimer > 0,
-        distance: dist,
-      });
-    }
-    return out;
   }
 }

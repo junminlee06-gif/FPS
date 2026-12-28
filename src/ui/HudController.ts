@@ -1,837 +1,404 @@
-import { CombatFeedItem, FloatingDamageEvent, GameMode, GamePhase, GameSettings, HudSnapshot, StyleRank } from '../types';
-
-const STYLE_LABELS: Record<StyleRank, string> = {
-  D: 'DETECTIVE',
-  C: 'CLUE SEEKER',
-  B: 'BRILLIANT',
-  A: 'ART NOUVEAU',
-  S: 'SILVER BLADE',
-  SS: 'STYLISH DUELIST',
-  SSS: 'SILVERNIA LEGEND',
-};
+import { GamePhase, GameSettings, GraphicsQuality, HudSnapshot } from '../types';
 
 export interface HudCallbacks {
-  onStartGame: (mode: GameMode) => void;
+  onStartMission: () => void;
   onResumeGame: () => void;
   onReturnToTitle: () => void;
   onSettingsChange: (next: Partial<GameSettings>) => void;
 }
 
 export class HudController {
-  private readonly titleScreen = document.getElementById('title-screen') as HTMLElement;
-  private readonly hudLayer = document.getElementById('hud-layer') as HTMLElement;
+  private readonly titleScreen = document.getElementById('title-screen')!;
+  private readonly pauseScreen = document.getElementById('pause-screen')!;
+  private readonly resultScreen = document.getElementById('result-screen')!;
+  private readonly hudRoot = document.getElementById('hud-root')!;
+  private readonly settingsDialog = document.getElementById('settings-dialog') as HTMLDialogElement;
 
-  // FX overlays
-  private readonly fxBulletTime = document.getElementById('fx-bullet-time') as HTMLElement;
-  private readonly fxMonocle = document.getElementById('fx-monocle') as HTMLElement;
-  private readonly fxDamage = document.getElementById('fx-damage') as HTMLElement;
-  private readonly fxParry = document.getElementById('fx-parry') as HTMLElement;
-  private readonly fxExecute = document.getElementById('fx-execute') as HTMLElement;
-
-  // World projection containers
-  private readonly enemyBarsContainer = document.getElementById('enemy-bars-container') as HTMLElement;
-  private readonly floatingDmgContainer = document.getElementById('floating-damage-container') as HTMLElement;
-  private readonly combatFeedEl = document.getElementById('combat-feed') as HTMLElement;
-  private readonly enemyBarNodes = new Map<number, HTMLElement>();
-
-  // Top-left astrolabe radar, compass & act/clue panel
   private readonly radarCanvas = document.getElementById('hud-radar-canvas') as HTMLCanvasElement;
   private readonly radarCtx = this.radarCanvas.getContext('2d')!;
   private readonly compassCanvas = document.getElementById('hud-compass-canvas') as HTMLCanvasElement;
   private readonly compassCtx = this.compassCanvas.getContext('2d')!;
-  private readonly headingDegEl = document.getElementById('hud-heading-deg') as HTMLElement;
-  private readonly waveCounterEl = document.getElementById('hud-wave-counter') as HTMLElement;
-  private readonly fpsEl = document.getElementById('hud-fps') as HTMLElement;
-  private readonly waveTitleEl = document.getElementById('hud-wave-title') as HTMLElement;
-  private readonly enemiesLeftEl = document.getElementById('hud-enemies-left') as HTMLElement;
-  private readonly cluesCountEl = document.getElementById('hud-clues-count') as HTMLElement;
-  private readonly buffStripEl = document.getElementById('hud-buff-strip') as HTMLElement;
+  private readonly compassReadout = document.getElementById('hud-compass-readout')!;
 
-  // Boss bar & cut-in
-  private readonly bossBarEl = document.getElementById('hud-boss-bar') as HTMLElement;
-  private readonly bossPortraitImg = document.getElementById('boss-portrait-img') as HTMLImageElement;
-  private readonly bossPhaseBadge = document.getElementById('boss-phase-badge') as HTMLElement;
-  private readonly bossNameEl = document.getElementById('boss-name') as HTMLElement;
-  private readonly bossSubEl = document.getElementById('boss-subtitle') as HTMLElement;
-  private readonly bossHpTextEl = document.getElementById('boss-hp-text') as HTMLElement;
-  private readonly bossHpFillEl = document.getElementById('boss-hp-fill') as HTMLElement;
-  private readonly bossStaggerFillEl = document.getElementById('boss-stagger-fill') as HTMLElement;
-  private readonly bossCutInEl = document.getElementById('boss-cutin') as HTMLElement;
-  private readonly cutInArtImg = document.getElementById('cutin-art-img') as HTMLImageElement;
-  private readonly cutInTagEl = document.getElementById('cutin-tag') as HTMLElement;
-  private readonly cutInNameEl = document.getElementById('cutin-name') as HTMLElement;
-  private readonly cutInKoEl = document.getElementById('cutin-ko') as HTMLElement;
+  private readonly objCode = document.getElementById('hud-obj-code')!;
+  private readonly objTitle = document.getElementById('hud-obj-title')!;
+  private readonly objDist = document.getElementById('hud-obj-dist')!;
+  private readonly fpsEl = document.getElementById('hud-fps')!;
+  private readonly killFeedEl = document.getElementById('hud-killfeed')!;
 
-  // Style rank
-  private readonly styleRankEl = document.getElementById('hud-style-rank') as HTMLElement;
-  private readonly styleLabelEl = document.getElementById('hud-style-label') as HTMLElement;
-  private readonly styleFillEl = document.getElementById('hud-style-fill') as HTMLElement;
-  private readonly scoreEl = document.getElementById('hud-score') as HTMLElement;
+  private readonly bannerEl = document.getElementById('hud-banner')!;
+  private readonly bannerTitle = document.getElementById('hud-banner-title')!;
+  private readonly bannerSub = document.getElementById('hud-banner-sub')!;
 
-  // Center reticle, directional damage arcs, medal & prompts
-  private readonly damageArcLayer = document.getElementById('damage-arc-layer') as HTMLElement;
-  private readonly damageArcNodes = new Map<number, HTMLElement>();
-  private readonly crosshairEl = document.getElementById('crosshair') as HTMLElement;
-  private readonly hitmarkerEl = document.getElementById('hitmarker') as HTMLElement;
-  private readonly adsBreathHintEl = document.getElementById('ads-breath-hint') as HTMLElement;
-  private readonly adsBreathTextEl = document.getElementById('ads-breath-text') as HTMLElement;
-  private readonly medalEl = document.getElementById('hud-medal') as HTMLElement;
-  private readonly medalTitleEl = document.getElementById('medal-title') as HTMLElement;
-  private readonly medalSubEl = document.getElementById('medal-sub') as HTMLElement;
-  private readonly reloadBarEl = document.getElementById('active-reload-bar') as HTMLElement;
-  private readonly reloadCursorEl = document.getElementById('reload-cursor') as HTMLElement;
-  private readonly executePromptEl = document.getElementById('execute-prompt') as HTMLElement;
-  private readonly executePromptText = document.getElementById('execute-prompt-text') as HTMLElement;
-  private readonly cluePromptEl = document.getElementById('clue-prompt') as HTMLElement;
-  private readonly cluePromptText = document.getElementById('clue-prompt-text') as HTMLElement;
-  private readonly announcementEl = document.getElementById('hud-announcement') as HTMLElement;
-  private readonly announcementTitleEl = document.getElementById('announcement-title') as HTMLElement;
-  private readonly announcementSubEl = document.getElementById('announcement-sub') as HTMLElement;
+  private readonly damageArcLayer = document.getElementById('damage-arc-layer')!;
+  private readonly crosshair = document.getElementById('crosshair')!;
+  private readonly hitmarker = document.getElementById('hitmarker')!;
+  private readonly aimTarget = document.getElementById('hud-aim-target')!;
+  private readonly reloadWrap = document.getElementById('reload-bar-wrap')!;
+  private readonly reloadSweet = document.getElementById('reload-sweet')!;
+  private readonly reloadCursor = document.getElementById('reload-cursor')!;
+  private readonly breathHint = document.getElementById('ads-breath-hint')!;
 
-  // Bottom-left status
-  private readonly bulletBadgeEl = document.getElementById('hud-bullet-badge') as HTMLElement;
-  private readonly posturePillEl = document.getElementById('hud-posture-pill') as HTMLElement;
-  private readonly hpTextEl = document.getElementById('hud-hp-text') as HTMLElement;
-  private readonly hpFillEl = document.getElementById('hud-hp-fill') as HTMLElement;
-  private readonly focusTextEl = document.getElementById('hud-focus-text') as HTMLElement;
-  private readonly focusFillEl = document.getElementById('hud-focus-fill') as HTMLElement;
-  private readonly monocleChipEl = document.getElementById('monocle-chip') as HTMLElement;
-  private readonly dashPips = [
-    document.getElementById('dash-pip-0') as HTMLElement,
-    document.getElementById('dash-pip-1') as HTMLElement,
-    document.getElementById('dash-pip-2') as HTMLElement,
-  ];
+  private readonly posturePill = document.getElementById('hud-posture-pill')!;
+  private readonly leanPill = document.getElementById('hud-lean-pill')!;
+  private readonly hpFill = document.getElementById('hud-hp-fill')!;
+  private readonly hpNum = document.getElementById('hud-hp-num')!;
+  private readonly staminaFill = document.getElementById('hud-stamina-fill')!;
 
-  // Bottom-right 3-stance weapon & cylinder panel
-  private readonly tabRevolver = document.getElementById('tab-revolver') as HTMLElement;
-  private readonly tabDual = document.getElementById('tab-dual') as HTMLElement;
-  private readonly tabSabre = document.getElementById('tab-sabre') as HTMLElement;
-  private readonly stanceTagEl = document.getElementById('hud-stance-tag') as HTMLElement;
-  private readonly weaponNameEl = document.getElementById('hud-weapon-name') as HTMLElement;
-  private readonly ammoCurEl = document.getElementById('hud-ammo-cur') as HTMLElement;
-  private readonly ammoMaxEl = document.getElementById('hud-ammo-max') as HTMLElement;
-  private readonly hintLmbEl = document.getElementById('hint-lmb') as HTMLElement;
-  private readonly hintRmbEl = document.getElementById('hint-rmb') as HTMLElement;
-  private readonly hintQEl = document.getElementById('hint-q') as HTMLElement;
-  private readonly cylRotor = document.getElementById('hud-cylinder-rotor') as unknown as SVGGElement;
-  private readonly cylSlots = Array.from({ length: 6 }, (_, i) => document.getElementById(`cyl-slot-${i}`)!);
+  private readonly tabRevolver = document.getElementById('tab-revolver')!;
+  private readonly tabDual = document.getElementById('tab-dual')!;
+  private readonly tabSabre = document.getElementById('tab-sabre')!;
+  private readonly weaponName = document.getElementById('hud-weapon-name')!;
+  private readonly ammoCur = document.getElementById('hud-ammo-cur')!;
+  private readonly ammoRes = document.getElementById('hud-ammo-res')!;
+  private readonly cylChambers = document.getElementById('cylinder-chambers')!;
 
-  // Native <dialog> modals
-  private readonly pauseDialog = document.getElementById('pause-dialog') as HTMLDialogElement;
-  private readonly dossierDialog = document.getElementById('dossier-dialog') as HTMLDialogElement;
-  private readonly settingsDialog = document.getElementById('settings-dialog') as HTMLDialogElement;
-  private readonly resultDialog = document.getElementById('result-dialog') as HTMLDialogElement;
+  private lastKillFeedHash = '';
+  private lastResultSnapshot: HudSnapshot | null = null;
 
-  private lastSnapshot: HudSnapshot | null = null;
-  private lastBuffSignature = '';
-  private lastMedalId = 0;
-  private currentMode: GameMode = 'campaign';
-  private currentPhase: GamePhase = 'title';
-  private reopenPauseAfterSubmodal = false;
-
-  constructor(private readonly callbacks: HudCallbacks) {
-    this.installClosedByFallback();
-    this.bindButtonsAndSettings();
+  constructor(private readonly cb: HudCallbacks) {
+    this.buildCylinderSvgChambers();
+    this.bindControls();
   }
 
-  private installClosedByFallback(): void {
+  private buildCylinderSvgChambers(): void {
+    const ns = 'http://www.w3.org/2000/svg';
+    for (let i = 0; i < 6; i++) {
+      const a = (i / 6) * Math.PI * 2 - Math.PI / 2;
+      const c = document.createElementNS(ns, 'circle');
+      c.setAttribute('cx', (32 + Math.cos(a) * 16.5).toFixed(1));
+      c.setAttribute('cy', (32 + Math.sin(a) * 16.5).toFixed(1));
+      c.setAttribute('r', '5.3');
+      c.setAttribute('fill', '#d2b274');
+      c.setAttribute('stroke', 'rgba(0,0,0,0.6)');
+      c.setAttribute('stroke-width', '1');
+      this.cylChambers.appendChild(c);
+    }
+  }
+
+  private bindControls(): void {
+    document.getElementById('btn-play')?.addEventListener('click', () => this.cb.onStartMission());
+    document.getElementById('btn-restart')?.addEventListener('click', () => this.cb.onStartMission());
+    document.getElementById('btn-play-again')?.addEventListener('click', () => this.cb.onStartMission());
+    document.getElementById('btn-resume')?.addEventListener('click', () => this.cb.onResumeGame());
+    document.getElementById('btn-return-title')?.addEventListener('click', () => this.cb.onReturnToTitle());
+    document.getElementById('btn-result-title')?.addEventListener('click', () => this.cb.onReturnToTitle());
+
+    const openSettings = () => {
+      if (!this.settingsDialog.open) this.settingsDialog.showModal();
+    };
+    document.getElementById('btn-open-settings')?.addEventListener('click', openSettings);
+    document.getElementById('btn-pause-settings')?.addEventListener('click', openSettings);
+
+    // Progressive light-dismiss fallback for browsers without <dialog closedby="any">
     if (!('closedBy' in HTMLDialogElement.prototype)) {
-      const outside = (e: PointerEvent, dialog: HTMLDialogElement) => {
-        const r = dialog.getBoundingClientRect();
+      const isOutside = (e: PointerEvent) => {
+        const r = this.settingsDialog.getBoundingClientRect();
         return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
       };
-      for (const dialog of document.querySelectorAll<HTMLDialogElement>('dialog[closedby="any"]')) {
-        let pressedOutside = false;
-        dialog.addEventListener('pointerdown', (e) => {
-          pressedOutside = outside(e, dialog);
-        });
-        dialog.addEventListener('pointerup', (e) => {
-          if (pressedOutside && outside(e, dialog)) dialog.close();
-        });
-      }
-    }
-
-    for (const dialog of [this.pauseDialog, this.dossierDialog, this.settingsDialog, this.resultDialog]) {
-      dialog.addEventListener('close', () => {
-        dialog.returnValue = '';
+      let downOutside = false;
+      this.settingsDialog.addEventListener('pointerdown', (e) => {
+        downOutside = isOutside(e);
+      });
+      this.settingsDialog.addEventListener('pointerup', (e) => {
+        if (downOutside && isOutside(e)) this.settingsDialog.close();
       });
     }
 
-    for (const subDialog of [this.dossierDialog, this.settingsDialog]) {
-      subDialog.addEventListener('close', () => {
-        if (this.reopenPauseAfterSubmodal && this.currentPhase === 'paused') {
-          this.reopenPauseAfterSubmodal = false;
-          if (!this.pauseDialog.open) this.pauseDialog.showModal();
-        }
-      });
-    }
-  }
+    const qSel = document.getElementById('set-quality') as HTMLSelectElement;
+    const sensIn = document.getElementById('set-sens') as HTMLInputElement;
+    const fovIn = document.getElementById('set-fov') as HTMLInputElement;
+    const volIn = document.getElementById('set-vol') as HTMLInputElement;
+    const aoIn = document.getElementById('set-ao') as HTMLInputElement;
+    const bloomIn = document.getElementById('set-bloom') as HTMLInputElement;
 
-  private bindButtonsAndSettings(): void {
-    document.getElementById('btn-play')?.addEventListener('click', () => {
-      this.currentMode = 'campaign';
-      this.callbacks.onStartGame('campaign');
+    qSel?.addEventListener('change', () => {
+      const q = qSel.value as GraphicsQuality;
+      this.cb.onSettingsChange({ graphicsQuality: q });
+      aoIn.checked = q !== 'performance';
+      bloomIn.checked = q !== 'performance';
     });
-    document.getElementById('btn-endless')?.addEventListener('click', () => {
-      this.currentMode = 'endless';
-      this.callbacks.onStartGame('endless');
+    sensIn?.addEventListener('input', () => {
+      const v = parseFloat(sensIn.value);
+      document.getElementById('val-sens')!.textContent = `${v.toFixed(1)}x`;
+      this.cb.onSettingsChange({ sensitivity: v });
     });
-    document.getElementById('btn-dossier')?.addEventListener('click', () => {
-      this.reopenPauseAfterSubmodal = false;
-      this.dossierDialog.showModal();
+    fovIn?.addEventListener('input', () => {
+      const v = parseInt(fovIn.value, 10);
+      document.getElementById('val-fov')!.textContent = `${v}°`;
+      this.cb.onSettingsChange({ fov: v });
     });
-    document.getElementById('btn-settings')?.addEventListener('click', () => {
-      this.reopenPauseAfterSubmodal = false;
-      this.settingsDialog.showModal();
+    volIn?.addEventListener('input', () => {
+      const v = parseFloat(volIn.value);
+      document.getElementById('val-vol')!.textContent = `${Math.round(v * 100)}%`;
+      this.cb.onSettingsChange({ volume: v });
     });
-
-    document.getElementById('btn-resume')?.addEventListener('click', () => {
-      this.reopenPauseAfterSubmodal = false;
-      this.pauseDialog.close();
-      this.callbacks.onResumeGame();
-    });
-    document.getElementById('btn-pause-dossier')?.addEventListener('click', () => {
-      this.reopenPauseAfterSubmodal = true;
-      if (this.pauseDialog.open) this.pauseDialog.close();
-      this.dossierDialog.showModal();
-    });
-    document.getElementById('btn-pause-settings')?.addEventListener('click', () => {
-      this.reopenPauseAfterSubmodal = true;
-      if (this.pauseDialog.open) this.pauseDialog.close();
-      this.settingsDialog.showModal();
-    });
-    document.getElementById('btn-restart')?.addEventListener('click', () => {
-      this.reopenPauseAfterSubmodal = false;
-      this.pauseDialog.close();
-      this.callbacks.onStartGame(this.currentMode);
-    });
-    document.getElementById('btn-to-title')?.addEventListener('click', () => {
-      this.reopenPauseAfterSubmodal = false;
-      this.pauseDialog.close();
-      this.callbacks.onReturnToTitle();
-    });
-
-    this.pauseDialog.addEventListener('cancel', (e) => {
-      e.preventDefault();
-      this.reopenPauseAfterSubmodal = false;
-      this.pauseDialog.close();
-      this.callbacks.onResumeGame();
-    });
-
-    document.getElementById('btn-result-replay')?.addEventListener('click', () => {
-      this.resultDialog.close();
-      this.callbacks.onStartGame(this.currentMode);
-    });
-    document.getElementById('btn-result-title')?.addEventListener('click', () => {
-      this.resultDialog.close();
-      this.callbacks.onReturnToTitle();
-    });
-
-    const sensInput = document.getElementById('set-sensitivity') as HTMLInputElement;
-    const sensVal = document.getElementById('val-sensitivity') as HTMLElement;
-    sensInput.addEventListener('input', () => {
-      const v = parseFloat(sensInput.value);
-      sensVal.textContent = v.toFixed(2);
-      this.callbacks.onSettingsChange({ sensitivity: v });
-    });
-
-    const volInput = document.getElementById('set-volume') as HTMLInputElement;
-    const volVal = document.getElementById('val-volume') as HTMLElement;
-    volInput.addEventListener('input', () => {
-      const v = parseFloat(volInput.value);
-      volVal.textContent = `${Math.round(v * 100)}%`;
-      this.callbacks.onSettingsChange({ volume: v });
-    });
-
-    const fovInput = document.getElementById('set-fov') as HTMLInputElement;
-    const fovVal = document.getElementById('val-fov') as HTMLElement;
-    fovInput.addEventListener('input', () => {
-      const v = parseInt(fovInput.value, 10);
-      fovVal.textContent = `${v}°`;
-      this.callbacks.onSettingsChange({ fov: v });
-    });
-
-    const qualitySelect = document.getElementById('set-quality') as HTMLSelectElement;
-    const reflInput = document.getElementById('set-reflections') as HTMLInputElement;
-    const bloomInput = document.getElementById('set-bloom') as HTMLInputElement;
-
-    qualitySelect.addEventListener('change', () => {
-      const q = qualitySelect.value as GameSettings['graphicsQuality'];
-      const enableFx = q !== 'performance';
-      reflInput.checked = enableFx;
-      bloomInput.checked = enableFx;
-      this.callbacks.onSettingsChange({
-        graphicsQuality: q,
-        reflectionsEnabled: enableFx,
-        bloomEnabled: enableFx,
-      });
-    });
-
-    reflInput.addEventListener('change', () => {
-      this.callbacks.onSettingsChange({ reflectionsEnabled: reflInput.checked });
-    });
-
-    bloomInput.addEventListener('change', () => {
-      this.callbacks.onSettingsChange({ bloomEnabled: bloomInput.checked });
-    });
+    aoIn?.addEventListener('change', () => this.cb.onSettingsChange({ aoEnabled: aoIn.checked }));
+    bloomIn?.addEventListener('change', () => this.cb.onSettingsChange({ bloomEnabled: bloomIn.checked }));
   }
 
   public onPhaseChange(phase: GamePhase): void {
-    this.currentPhase = phase;
-    this.titleScreen.hidden = phase !== 'title';
-    this.hudLayer.hidden = phase === 'title';
+    this.titleScreen.classList.toggle('is-visible', phase === 'title');
+    this.pauseScreen.classList.toggle('is-visible', phase === 'paused');
+    this.resultScreen.classList.toggle('is-visible', phase === 'victory' || phase === 'defeat');
+    this.hudRoot.classList.toggle('is-active', phase === 'playing');
+    this.hudRoot.setAttribute('aria-hidden', phase === 'playing' ? 'false' : 'true');
 
-    if (phase === 'paused') {
-      if (!this.pauseDialog.open && !this.settingsDialog.open && !this.dossierDialog.open) {
-        this.pauseDialog.showModal();
-      }
-    } else {
-      this.reopenPauseAfterSubmodal = false;
-      if (this.pauseDialog.open) this.pauseDialog.close();
-    }
-
-    if (phase === 'victory' || phase === 'defeat') {
-      this.showResultDialog(phase);
-    } else if (this.resultDialog.open) {
-      this.resultDialog.close();
-    }
-
-    if (phase !== 'playing') {
-      this.clearWorldBars();
+    if ((phase === 'victory' || phase === 'defeat') && this.lastResultSnapshot) {
+      this.populateResult(phase, this.lastResultSnapshot);
     }
   }
 
-  private showResultDialog(phase: 'victory' | 'defeat'): void {
-    const snap = this.lastSnapshot;
-    const kicker = document.getElementById('result-kicker') as HTMLElement;
-    const title = document.getElementById('result-title') as HTMLElement;
-    const sub = document.getElementById('result-subtitle') as HTMLElement;
+  private populateResult(phase: 'victory' | 'defeat', snap: HudSnapshot): void {
+    const win = phase === 'victory';
+    document.getElementById('result-eyebrow')!.textContent = win ? 'MISSION ACCOMPLISHED' : 'AGENT DOWN · KIA';
+    document.getElementById('result-title')!.textContent = win ? '작전 완료' : '작전 실패';
+    document.getElementById('result-sub')!.textContent = win
+      ? '가스등 대로에서 대성당 성소까지 모든 신디케이트 거점을 제압했습니다.'
+      : '적의 화력에 쓰러졌습니다. 엄폐와 코너 피킹(Q/E)을 활용해 다시 돌파하십시오.';
 
-    if (phase === 'victory') {
-      kicker.textContent = 'CASE CLOSED · MISSION COMPLETE';
-      title.textContent = '실버니아 야경 해방';
-      sub.textContent = '시계태엽 사냥꾼과 유리구두의 공작부인을 제압하고 실버니아 광장의 음모를 종결했습니다.';
-    } else {
-      kicker.textContent = snap?.mode === 'endless' ? 'ENDLESS NIGHT RECORD' : 'INVESTIGATION FAILED';
-      title.textContent = snap?.mode === 'endless' ? `WAVE ${snap.waveIndex} 도달` : '빗속에 쓰러진 탐정';
-      sub.textContent = '[2] 쌍리볼버 건카타, [V] 모노클 약점 스캔, [F] 탄환 반사를 활용해 다시 도전하세요.';
-    }
-
-    if (snap) {
-      const t = snap.telemetry;
-      const mins = Math.floor(t.elapsedSeconds / 60)
-        .toString()
-        .padStart(2, '0');
-      const secs = Math.floor(t.elapsedSeconds % 60)
-        .toString()
-        .padStart(2, '0');
-
-      (document.getElementById('result-rank') as HTMLElement).textContent = t.peakRank;
-      (document.getElementById('stat-score') as HTMLElement).textContent = snap.score.toLocaleString();
-      (document.getElementById('stat-kills') as HTMLElement).textContent = String(t.kills);
-      (document.getElementById('stat-headshots') as HTMLElement).textContent = String(t.headshots);
-      (document.getElementById('stat-parries') as HTMLElement).textContent = String(t.parries);
-      (document.getElementById('stat-executions') as HTMLElement).textContent = String(t.executions);
-      (document.getElementById('stat-clues') as HTMLElement).textContent = `${t.cluesFound} / ${snap.totalClues}`;
-      (document.getElementById('stat-reloads') as HTMLElement).textContent = String(t.perfectReloads);
-      (document.getElementById('stat-time') as HTMLElement).textContent = `${mins}:${secs}`;
-    }
-
-    if (!this.resultDialog.open) {
-      this.resultDialog.showModal();
-    }
-  }
-
-  public pushCombatFeed(item: CombatFeedItem): void {
-    if (!this.combatFeedEl) return;
-    const li = document.createElement('li');
-    li.className = 'feed-item';
-    li.dataset.accent = item.accent;
-    li.innerHTML = `<span class="feed-tag">${item.tag}</span><span class="feed-text">${item.text}</span>${
-      item.points > 0 ? `<strong class="feed-pts">+${item.points}</strong>` : ''
-    }`;
-    this.combatFeedEl.prepend(li);
-    while (this.combatFeedEl.children.length > 5) {
-      this.combatFeedEl.lastElementChild?.remove();
-    }
-    window.setTimeout(() => li.remove(), 6500);
-  }
-
-  public spawnFloatingDamage(evt: FloatingDamageEvent): void {
-    const el = document.createElement('div');
-    el.className = 'dmg-float';
-    el.dataset.kind = evt.kind;
-    el.style.insetInlineStart = `${evt.screenX}px`;
-    el.style.insetBlockStart = `${evt.screenY}px`;
-    el.textContent = evt.label ? (evt.value > 0 ? `${evt.label} ${evt.value}` : evt.label) : String(evt.value);
-
-    this.floatingDmgContainer.appendChild(el);
-    window.setTimeout(() => el.remove(), 840);
+    const t = snap.telemetry;
+    document.getElementById('stat-kills')!.textContent = String(t.kills);
+    document.getElementById('stat-headshots')!.textContent = String(t.headshots);
+    const acc = t.shotsFired > 0 ? Math.round((t.shotsHit / t.shotsFired) * 100) : 0;
+    document.getElementById('stat-accuracy')!.textContent = `${acc}%`;
+    document.getElementById('stat-melee')!.textContent = String(t.meleeKills);
+    document.getElementById('stat-parries')!.textContent = String(t.parries);
+    const mins = Math.floor(t.elapsedSeconds / 60);
+    const secs = Math.floor(t.elapsedSeconds % 60);
+    document.getElementById('stat-time')!.textContent = `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
   }
 
   public render(snap: HudSnapshot): void {
-    this.lastSnapshot = snap;
-
-    this.fxBulletTime.style.setProperty('--bt-alpha', snap.bulletTimeActive ? '1' : '0');
-    this.fxMonocle.style.setProperty('--monocle-alpha', snap.monocleScanActive ? '0.65' : snap.monocleFlash.toFixed(3));
-    this.fxDamage.style.setProperty('--dmg-alpha', snap.damageFlash.toFixed(3));
-    this.fxParry.style.setProperty('--parry-alpha', snap.parryFlash.toFixed(3));
-    this.fxExecute.style.setProperty('--exec-alpha', snap.executeFlash.toFixed(3));
-
+    this.lastResultSnapshot = snap;
     if (snap.phase !== 'playing') return;
 
-    this.waveCounterEl.textContent =
-      snap.mode === 'endless' ? `ENDLESS · WAVE ${snap.waveIndex}` : `ACT ${snap.waveIndex} / ${snap.totalWaves}`;
     this.fpsEl.textContent = `${snap.fps} FPS`;
-    this.waveTitleEl.textContent = snap.waveTitle;
-    this.enemiesLeftEl.textContent = String(snap.enemiesRemaining);
-    this.cluesCountEl.textContent = `${snap.cluesDiscovered} / ${snap.totalClues}`;
+    this.objCode.textContent = snap.objectiveCode;
+    this.objTitle.textContent = snap.objectiveTitle;
+    this.objDist.textContent = `${snap.objectiveDistanceM}m`;
 
-    const buffSig = snap.activeBuffs.join('|');
-    if (buffSig !== this.lastBuffSignature) {
-      this.lastBuffSignature = buffSig;
-      this.buffStripEl.innerHTML = snap.activeBuffs.map((b) => `<span class="buff-pill">${b}</span>`).join('');
+    // Briefing banner
+    this.bannerEl.classList.toggle('is-visible', snap.bannerTimer > 0 && snap.bannerTitle !== '');
+    if (snap.bannerTitle) {
+      this.bannerTitle.textContent = snap.bannerTitle;
+      this.bannerSub.textContent = snap.bannerSubtitle;
     }
 
-    // Dynamic Boss Bar (Clockwork Huntsman OR Lady Cinder)
-    this.bossBarEl.hidden = !snap.boss.active;
-    if (snap.boss.active) {
-      if (this.bossPortraitImg.getAttribute('src') !== snap.boss.portraitSrc) {
-        this.bossPortraitImg.setAttribute('src', snap.boss.portraitSrc);
-      }
-      this.bossPhaseBadge.textContent =
-        snap.boss.archetype === 'huntsman'
-          ? 'MID-BOSS'
-          : snap.boss.phase === 2
-            ? 'PHASE II · ECLIPSE'
-            : 'PHASE I';
-      this.bossNameEl.textContent = snap.boss.name;
-      this.bossSubEl.textContent = snap.boss.subtitle;
-      this.bossHpTextEl.textContent = `${snap.boss.hp} / ${snap.boss.maxHp}`;
-      this.bossHpFillEl.style.setProperty('--boss-hp', `${(snap.boss.hp / snap.boss.maxHp) * 100}%`);
-      this.bossStaggerFillEl.style.setProperty('--boss-stagger', `${(snap.boss.stagger / snap.boss.maxStagger) * 100}%`);
-    }
+    // Dynamic crosshair + crisp ADS fadeout
+    this.crosshair.classList.toggle('is-ads', snap.adsAmount > 0.45);
+    this.crosshair.style.setProperty('--gap', `${Math.round(7 + snap.crosshairSpread * 24)}px`);
 
-    // Dynamic Boss Cut-In
-    this.bossCutInEl.hidden = snap.bossCutInTimer <= 0;
-    if (snap.bossCutInTimer > 0) {
-      const isHuntsman = snap.bossCutInArchetype === 'huntsman';
-      const targetSrc = isHuntsman ? './assets/huntsman_midboss.jpg' : './assets/lady_cinder_boss.jpg';
-      if (this.cutInArtImg.getAttribute('src') !== targetSrc) {
-        this.cutInArtImg.setAttribute('src', targetSrc);
-      }
-      this.cutInTagEl.textContent = isHuntsman
-        ? 'SYNDICATE ASSASSIN · MID-BOSS'
-        : 'DARK FAIRY TALE · FINAL BOSS';
-      this.cutInNameEl.textContent = isHuntsman ? 'CLOCKWORK HUNTSMAN' : 'LADY CINDER';
-      this.cutInKoEl.textContent = isHuntsman
-        ? '은빛 탄환의 추적자 · 시계태엽 사냥꾼 크로노스'
-        : '유리구두의 공작부인 · 레이디 신더';
-    }
+    // 4-State Hitmarker
+    const hmVisible = snap.hitmarkerKind !== 'none' && snap.hitmarkerTimer > 0;
+    this.hitmarker.className = `hitmarker${hmVisible ? ` is-visible kind-${snap.hitmarkerKind}` : ''}`;
 
-    // Style rank
-    this.styleRankEl.textContent = snap.styleRank;
-    this.styleRankEl.dataset.rank = snap.styleRank;
-    this.styleLabelEl.textContent = STYLE_LABELS[snap.styleRank];
-    this.styleFillEl.style.setProperty('--style-prog', `${snap.styleRankProgress * 100}%`);
-    this.scoreEl.textContent = snap.score.toLocaleString();
+    // Target ID under reticle (CoD style — zero floating HP bars!)
+    this.aimTarget.classList.toggle('is-visible', snap.aimTargetName !== '');
+    if (snap.aimTargetName) this.aimTarget.textContent = snap.aimTargetName;
 
-    // Dynamic CoD Blooming Crosshair & 4-State Hitmarker (fades clean to 0 in full ADS for 3D iron sights!)
-    const gapPx = Math.round(3 + snap.crosshairSpread * 22);
-    this.crosshairEl.style.setProperty('--ch-gap', `${gapPx}px`);
-    const chOpacity =
-      snap.adsAmount > 0.68
-        ? Math.max(0, 1 - (snap.adsAmount - 0.68) / 0.24) * 0.6
-        : snap.sprinting
-          ? 0.56
-          : 0.92;
-    this.crosshairEl.style.setProperty('--ch-opacity', chOpacity.toFixed(2));
-    this.crosshairEl.style.setProperty(
-      '--ch-color',
-      snap.parryActive ? '#ffe280' : snap.overchargedRounds > 0 ? '#98eeff' : '#fff4d6',
-    );
-    this.hitmarkerEl.dataset.kind = snap.hitmarkerKind;
-
-    // ADS Steady Breath prompt
-    const showBreathHint = snap.adsAmount > 0.72 && !snap.reloading;
-    this.adsBreathHintEl.hidden = !showBreathHint;
-    if (showBreathHint) {
-      this.adsBreathHintEl.dataset.steady = snap.steadyBreath ? 'true' : 'false';
-      this.adsBreathTextEl.textContent = snap.steadyBreath ? '호흡 고정 완료 · STEADY LOCKED' : '호흡 고정 (STEADY AIM)';
-    }
-
-    // CoD Combat Medal Banner
-    const showMedal = snap.activeMedal !== null && snap.activeMedalTimer > 0;
-    this.medalEl.hidden = !showMedal;
-    if (showMedal && snap.activeMedal) {
-      if (snap.activeMedal.id !== this.lastMedalId) {
-        this.lastMedalId = snap.activeMedal.id;
-        this.medalEl.dataset.accent = snap.activeMedal.accent;
-        this.medalTitleEl.textContent = snap.activeMedal.title;
-        this.medalSubEl.textContent = snap.activeMedal.subtitle;
-        // Re-trigger pop-in animation smoothly on consecutive medals
-        this.medalEl.style.animation = 'none';
-        void this.medalEl.offsetWidth;
-        this.medalEl.style.animation = '';
-      }
-    }
-
-    // Active Reload bar
-    this.reloadBarEl.hidden = !snap.reloading;
+    // Active reload timing bar
+    this.reloadWrap.classList.toggle('is-visible', snap.reloading);
     if (snap.reloading) {
-      this.reloadCursorEl.style.setProperty('--reload-pos', `${snap.reloadProgress * 100}%`);
+      this.reloadSweet.style.left = `${snap.reloadSweetStart * 100}%`;
+      this.reloadSweet.style.width = `${(snap.reloadSweetEnd - snap.reloadSweetStart) * 100}%`;
+      this.reloadCursor.style.left = `${Math.min(100, snap.reloadProgress * 100)}%`;
     }
 
-    // Execution & Clue Inspect prompts
-    this.executePromptEl.hidden = !snap.canExecuteTarget;
-    if (snap.canExecuteTarget) {
-      this.executePromptText.textContent = `${snap.executeTargetName} · 고속 발도 처형`;
+    // Steady breath hint in 3D ADS
+    this.breathHint.classList.toggle('is-visible', snap.adsAmount > 0.72 && !snap.steadyBreath);
+
+    // Directional red damage indicator arcs
+    this.damageArcLayer.innerHTML = '';
+    for (const arc of snap.damageIndicators) {
+      const div = document.createElement('div');
+      div.className = 'damage-arc';
+      div.style.rotate = `${arc.angleDeg.toFixed(1)}deg`;
+      div.style.opacity = arc.alpha.toFixed(2);
+      this.damageArcLayer.appendChild(div);
     }
 
-    const showClue = !snap.canExecuteTarget && snap.nearbyClueTitle.length > 0;
-    this.cluePromptEl.hidden = !showClue;
-    if (showClue) {
-      this.cluePromptText.textContent = `증거 조사 · ${snap.nearbyClueTitle}`;
+    // Vitality & posture
+    const hpPct = Math.max(0, Math.min(100, (snap.hp / snap.maxHp) * 100));
+    this.hpFill.style.width = `${hpPct}%`;
+    this.hpFill.classList.toggle('is-low', snap.hp <= 38);
+    this.hpNum.textContent = String(snap.hp);
+    this.staminaFill.style.width = `${snap.stamina}%`;
+
+    const postureLabel = snap.sliding
+      ? 'SLIDE · TAC'
+      : snap.sprinting
+        ? 'TAC-SPRINT'
+        : snap.steadyBreath
+          ? 'STEADY AIM'
+          : snap.inspecting
+            ? 'INSPECT'
+            : snap.crouching
+              ? 'CROUCH'
+              : 'STAND';
+    this.posturePill.textContent = postureLabel;
+    this.posturePill.classList.toggle('is-accent', postureLabel !== 'STAND');
+    this.leanPill.textContent = snap.leanDir === -1 ? '◀ LEAN L' : snap.leanDir === 1 ? 'LEAN R ▶' : '';
+
+    // Weapon readout & cylinder chambers
+    this.tabRevolver.classList.toggle('is-active', snap.stance === 'revolver');
+    this.tabDual.classList.toggle('is-active', snap.stance === 'dual');
+    this.tabSabre.classList.toggle('is-active', snap.stance === 'sabre');
+
+    this.weaponName.textContent =
+      snap.stance === 'sabre'
+        ? 'NOCTURNE SABRE'
+        : snap.stance === 'dual'
+          ? 'TWIN .455 REVOLVERS'
+          : 'ARGENTUM .455';
+
+    this.ammoCur.textContent = snap.stance === 'sabre' ? '∞' : String(snap.ammo);
+    this.ammoRes.textContent = snap.stance === 'sabre' ? 'STEEL' : String(snap.reserveAmmo);
+
+    this.cylChambers.setAttribute('transform', `rotate(${snap.cylinderAngleDeg.toFixed(1)} 32 32)`);
+    const filledChambers = snap.stance === 'dual' ? Math.ceil(snap.ammo / 2) : snap.ammo;
+    const circles = this.cylChambers.children;
+    for (let i = 0; i < circles.length; i++) {
+      const live = snap.stance === 'sabre' ? true : i < filledChambers;
+      circles[i].setAttribute(
+        'fill',
+        live ? (snap.overchargedRounds > 0 ? '#8ee6ff' : '#d2b274') : 'rgba(255,255,255,0.08)',
+      );
     }
 
-    this.announcementEl.hidden = snap.announcement.length === 0;
-    if (snap.announcement.length > 0) {
-      this.announcementTitleEl.textContent = snap.announcement;
-      this.announcementSubEl.textContent = snap.announcementSub;
-    }
-
-    // Bottom-left status & live CoD posture pill
-    this.bulletBadgeEl.hidden = !snap.bulletTimeActive && !snap.monocleScanActive;
-    this.bulletBadgeEl.textContent = snap.bulletTimeActive ? 'RESONANCE' : 'MONOCLE';
-
-    let postureText = '';
-    let postureKind: 'silver' | 'gold' = 'silver';
-    if (snap.sliding) {
-      postureText = 'SLIDE · TAC';
-      postureKind = 'gold';
-    } else if (snap.steadyBreath) {
-      postureText = 'STEADY AIM';
-      postureKind = 'silver';
-    } else if (snap.sprinting) {
-      postureText = 'TAC-SPRINT';
-      postureKind = 'silver';
-    } else if (snap.crouching) {
-      postureText = 'CROUCH';
-      postureKind = 'gold';
-    } else if (snap.inspecting) {
-      postureText = 'INSPECT';
-      postureKind = 'gold';
-    }
-    this.posturePillEl.hidden = postureText.length === 0;
-    if (postureText) {
-      this.posturePillEl.textContent = postureText;
-      this.posturePillEl.dataset.kind = postureKind;
-    }
-
-    this.hpTextEl.textContent = `${snap.hp} / ${snap.maxHp}`;
-    this.hpFillEl.style.setProperty('--hp-pct', `${(snap.hp / snap.maxHp) * 100}%`);
-    this.focusTextEl.textContent = `${snap.focus}%`;
-    this.focusFillEl.style.setProperty('--focus-pct', `${(snap.focus / snap.maxFocus) * 100}%`);
-
-    this.dashPips.forEach((pip, i) => {
-      pip.hidden = i >= snap.maxDashCharges;
-      pip.dataset.ready = i < snap.dashCharges ? 'true' : 'false';
-    });
-    this.monocleChipEl.dataset.ready = snap.monocleCooldownRatio >= 0.99 ? 'true' : 'false';
-
-    // Bottom-right 3-stance & cylinder
-    this.tabRevolver.dataset.active = snap.stance === 'revolver' ? 'true' : 'false';
-    this.tabDual.dataset.active = snap.stance === 'dual' ? 'true' : 'false';
-    this.tabSabre.dataset.active = snap.stance === 'sabre' ? 'true' : 'false';
-
-    if (snap.stance === 'dual') {
-      this.stanceTagEl.textContent = snap.overchargedRounds > 0 ? 'DUAL SILVERIUM' : 'AKIMBO REVOLVERS';
-      this.weaponNameEl.textContent = 'ECLIPSE DUET';
-      this.hintLmbEl.textContent = '교대 속사';
-      this.hintRmbEl.textContent = '동시 쌍발 사격';
-      this.hintQEl.textContent = '건카타 연사';
-    } else if (snap.stance === 'sabre') {
-      this.stanceTagEl.textContent = `SABRE COMBO ${snap.sabreComboStep}/3`;
-      this.weaponNameEl.textContent = 'NOCTURNE';
-      this.hintLmbEl.textContent = '3단 검술 · 검기';
-      this.hintRmbEl.textContent = '즉시 패링';
-      this.hintQEl.textContent = '패닝 전환';
-    } else {
-      this.stanceTagEl.textContent = snap.overchargedRounds > 0 ? 'SILVERIUM OVERCHARGE' : 'REVOLVER MAIN';
-      this.weaponNameEl.textContent = 'ARGENTUM VI';
-      this.hintLmbEl.textContent = '정밀 사격';
-      this.hintRmbEl.textContent = '3D 정조준';
-      this.hintQEl.textContent = '패닝 속사';
-    }
-
-    this.ammoCurEl.textContent = String(snap.ammo);
-    this.ammoMaxEl.textContent = String(snap.maxAmmo);
-    this.ammoCurEl.dataset.overcharged = snap.overchargedRounds > 0 ? 'true' : 'false';
-
-    this.cylRotor.setAttribute('transform', `rotate(${snap.cylinderAngleDeg.toFixed(1)} 50 50)`);
-    const shownSlots = snap.stance === 'dual' ? Math.ceil(snap.ammo / 2) : snap.ammo;
-    const shownSilver = snap.stance === 'dual' ? Math.ceil(snap.overchargedRounds / 2) : snap.overchargedRounds;
-    for (let i = 0; i < 6; i++) {
-      const slot = this.cylSlots[i];
-      if (i < shownSlots) {
-        slot.dataset.state = i < shownSilver ? 'silver' : 'loaded';
-      } else {
-        slot.dataset.state = 'empty';
+    // Kill feed
+    const kfHash = snap.killFeed.map((k) => k.id).join(',');
+    if (kfHash !== this.lastKillFeedHash) {
+      this.lastKillFeedHash = kfHash;
+      this.killFeedEl.innerHTML = '';
+      for (const item of snap.killFeed) {
+        const li = document.createElement('li');
+        li.className = `kf-item accent-${item.accent}`;
+        li.innerHTML = `<span class="kf-weapon">${item.weapon}</span>${
+          item.headshot ? '<span class="kf-hs">HEADSHOT</span>' : ''
+        }<span>${item.target}</span>`;
+        this.killFeedEl.appendChild(li);
       }
     }
 
-    this.renderCompass(snap);
-    this.renderRadar(snap);
-    this.syncDamageArcs(snap);
-    this.syncEnemyBars(snap);
+    this.drawCompass(snap);
+    this.drawRadar(snap);
   }
 
-  private renderCompass(snap: HudSnapshot): void {
+  private drawCompass(snap: HudSnapshot): void {
     const ctx = this.compassCtx;
     const w = this.compassCanvas.width;
     const h = this.compassCanvas.height;
     ctx.clearRect(0, 0, w, h);
 
     const heading = snap.playerHeadingDeg;
-    const cardinals = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
-    const cardIdx = Math.round(heading / 45) % 8;
-    const degInt = Math.round(heading) % 360;
-    this.headingDegEl.textContent = `${String(degInt).padStart(3, '0')}° ${cardinals[cardIdx]}`;
+    const cardinals: Record<number, string> = { 0: 'N', 45: 'NE', 90: 'E', 135: 'SE', 180: 'S', 225: 'SW', 270: 'W', 315: 'NW' };
+    const card = cardinals[Math.round(heading / 45) * 45 % 360] ?? '';
+    this.compassReadout.textContent = `${String(Math.round(heading) % 360).padStart(3, '0')}° ${card}`;
 
-    const pxPerDeg = w / 150; // 150-deg panoramic compass window
-    const centerX = w * 0.5;
-    const startDeg = Math.floor((heading - 80) / 5) * 5;
-    const endDeg = Math.ceil((heading + 80) / 5) * 5;
+    const pxPerDeg = 3.2;
+    const center = w * 0.5;
 
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
 
-    for (let d = startDeg; d <= endDeg; d += 5) {
-      const x = centerX + (d - heading) * pxPerDeg;
-      if (x < 8 || x > w - 8) continue;
-      const norm = ((d % 360) + 360) % 360;
-      const isCardinal = norm % 45 === 0;
-      const isMajor = norm % 15 === 0;
+    for (let deg = Math.floor(heading - 75); deg <= Math.ceil(heading + 75); deg += 5) {
+      const norm = ((deg % 360) + 360) % 360;
+      const x = center + (deg - heading) * pxPerDeg;
+      const isMajor = norm % 45 === 0;
+      const isNum = norm % 15 === 0;
 
-      ctx.strokeStyle = isCardinal ? 'rgba(242, 212, 145, 0.92)' : isMajor ? 'rgba(220, 231, 245, 0.55)' : 'rgba(220, 231, 245, 0.24)';
-      ctx.lineWidth = isCardinal ? 2.4 : 1.4;
+      ctx.strokeStyle = isMajor ? 'rgba(210,178,116,0.85)' : 'rgba(236,230,218,0.28)';
+      ctx.lineWidth = isMajor ? 1.5 : 1;
       ctx.beginPath();
-      ctx.moveTo(x, h - 4);
-      ctx.lineTo(x, h - (isCardinal ? 18 : isMajor ? 13 : 9));
+      ctx.moveTo(x, h - 2);
+      ctx.lineTo(x, isMajor ? h - 10 : h - 6);
       ctx.stroke();
 
-      if (isCardinal) {
-        const label = cardinals[Math.round(norm / 45) % 8];
-        ctx.font = norm % 90 === 0 ? '900 22px Cinzel, Georgia, serif' : '700 17px Cinzel, Georgia, serif';
-        ctx.fillStyle = norm === 0 ? '#8be2ff' : '#f2d491';
-        ctx.fillText(label, x, 26);
-      } else if (isMajor) {
-        ctx.font = '600 14px Cinzel, Georgia, serif';
-        ctx.fillStyle = 'rgba(206, 218, 235, 0.65)';
-        ctx.fillText(String(norm), x, 27);
+      if (cardinals[norm]) {
+        ctx.font = '700 11px Cinzel, serif';
+        ctx.fillStyle = norm === 0 ? '#8ee6ff' : '#d2b274';
+        ctx.fillText(cardinals[norm], x, 10);
+      } else if (isNum) {
+        ctx.font = '500 9px Cinzel, serif';
+        ctx.fillStyle = 'rgba(236,230,218,0.55)';
+        ctx.fillText(String(norm), x, 10);
       }
     }
 
-    // Live Enemy, Boss & Gold Clue markers pinned on the CoD compass tape!
+    // Objective & hostile pings along compass strip
     for (const m of snap.compassMarkers) {
-      let diff = ((m.bearingDeg - heading + 540) % 360) - 180;
-      if (Math.abs(diff) > 74) continue;
-      const x = centerX + diff * pxPerDeg;
-      const y = m.kind === 'clue' ? 12 : 47;
-      ctx.save();
-      ctx.translate(x, y);
-      ctx.rotate(Math.PI / 4);
-      const sz = m.kind === 'boss' ? 8 : m.alert ? 6.8 : 5.2;
-      ctx.fillStyle =
-        m.kind === 'clue' ? '#ffd978' : m.kind === 'boss' ? '#ff4668' : m.alert ? '#ff647c' : '#d63e52';
-      ctx.fillRect(-sz * 0.5, -sz * 0.5, sz, sz);
-      if (m.alert || m.kind === 'boss') {
-        ctx.strokeStyle = '#fff2d2';
-        ctx.lineWidth = 1.6;
-        ctx.strokeRect(-sz * 0.5 - 2, -sz * 0.5 - 2, sz + 4, sz + 4);
+      let diff = m.bearingDeg - heading;
+      while (diff > 180) diff -= 360;
+      while (diff < -180) diff += 360;
+      if (Math.abs(diff) > 62) continue;
+      const x = center + diff * pxPerDeg;
+      ctx.fillStyle = m.kind === 'objective' ? '#d2b274' : m.kind === 'commander' ? '#ff5c72' : '#e64d4d';
+      ctx.beginPath();
+      if (m.kind === 'objective') {
+        ctx.moveTo(x, 19);
+        ctx.lineTo(x + 4, 23);
+        ctx.lineTo(x, 27);
+        ctx.lineTo(x - 4, 23);
+      } else {
+        ctx.arc(x, 23, m.alert ? 3.2 : 2.3, 0, Math.PI * 2);
       }
-      ctx.restore();
+      ctx.fill();
     }
   }
 
-  private renderRadar(snap: HudSnapshot): void {
+  private drawRadar(snap: HudSnapshot): void {
     const ctx = this.radarCtx;
-    const w = this.radarCanvas.width;
-    const h = this.radarCanvas.height;
-    const cx = w * 0.5;
-    const cy = h * 0.5;
-    const r = w * 0.46;
+    const size = this.radarCanvas.width;
+    const c = size * 0.5;
+    const r = c - 8;
+    ctx.clearRect(0, 0, size, size);
 
-    ctx.clearRect(0, 0, w, h);
-
-    // Subtle Art Nouveau astrolabe concentric rings & cross axes
-    ctx.strokeStyle = 'rgba(207, 167, 93, 0.24)';
-    ctx.lineWidth = 1.6;
-    for (const frac of [0.35, 0.68, 0.98]) {
+    // Subtle astrolabe rings & FOV wedge
+    ctx.strokeStyle = 'rgba(210, 178, 116, 0.2)';
+    ctx.lineWidth = 1;
+    for (const frac of [0.38, 0.72, 1.0]) {
       ctx.beginPath();
-      ctx.arc(cx, cy, r * frac, 0, Math.PI * 2);
+      ctx.arc(c, c, r * frac, 0, Math.PI * 2);
       ctx.stroke();
     }
 
-    ctx.strokeStyle = 'rgba(207, 167, 93, 0.14)';
+    ctx.fillStyle = 'rgba(142, 230, 255, 0.08)';
     ctx.beginPath();
-    ctx.moveTo(cx - r, cy);
-    ctx.lineTo(cx + r, cy);
-    ctx.moveTo(cx, cy - r);
-    ctx.lineTo(cx, cy + r);
-    ctx.stroke();
-
-    // Translucent Silverium forward player FOV vision cone!
-    const fovCone = ctx.createRadialGradient(cx, cy, 4, cx, cy, r * 0.96);
-    fovCone.addColorStop(0, 'rgba(139, 226, 255, 0.24)');
-    fovCone.addColorStop(1, 'rgba(139, 226, 255, 0.02)');
-    ctx.fillStyle = fovCone;
-    ctx.beginPath();
-    ctx.moveTo(cx, cy);
-    ctx.arc(cx, cy, r * 0.96, -Math.PI * 0.5 - 0.58, -Math.PI * 0.5 + 0.58);
+    ctx.moveTo(c, c);
+    ctx.arc(c, c, r, -Math.PI * 0.5 - 0.58, -Math.PI * 0.5 + 0.58);
     ctx.closePath();
     ctx.fill();
 
-    // Render radar blips (Barrels, Gold Clues, Enemies, Bosses)
-    const pulse = 0.5 + 0.5 * Math.sin(performance.now() * 0.014);
-    for (const blip of snap.radarBlips) {
-      const bx = cx + blip.relX * r;
-      const by = cy + blip.relZ * r;
-
-      if (blip.kind === 'barrel') {
-        ctx.fillStyle = 'rgba(116, 224, 255, 0.85)';
+    // Blips
+    for (const b of snap.radarBlips) {
+      const bx = c + b.relX * (r - 6);
+      const by = c + b.relZ * (r - 6);
+      if (b.kind === 'objective') {
+        ctx.fillStyle = '#d2b274';
         ctx.beginPath();
-        ctx.arc(bx, by, 3.6, 0, Math.PI * 2);
+        ctx.moveTo(bx, by - 5);
+        ctx.lineTo(bx + 5, by);
+        ctx.lineTo(bx, by + 5);
+        ctx.lineTo(bx - 5, by);
+        ctx.closePath();
         ctx.fill();
-      } else if (blip.kind === 'clue') {
-        ctx.save();
-        ctx.translate(bx, by);
-        ctx.rotate(Math.PI / 4);
-        ctx.fillStyle = '#ffe082';
-        ctx.fillRect(-4.5, -4.5, 9, 9);
-        ctx.restore();
-      } else if (blip.kind === 'boss') {
-        ctx.strokeStyle = `rgba(255, 92, 122, ${(0.45 + pulse * 0.5).toFixed(2)})`;
-        ctx.lineWidth = 2.4;
-        ctx.beginPath();
-        ctx.arc(bx, by, 10 + pulse * 4, 0, Math.PI * 2);
-        ctx.stroke();
-        ctx.fillStyle = '#ff4468';
-        ctx.beginPath();
-        ctx.arc(bx, by, 6.8, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.strokeStyle = '#fff2ce';
-        ctx.lineWidth = 1.6;
-        ctx.stroke();
       } else {
-        if (blip.alert) {
-          ctx.strokeStyle = `rgba(255, 110, 130, ${(0.4 + pulse * 0.55).toFixed(2)})`;
-          ctx.lineWidth = 2;
-          ctx.beginPath();
-          ctx.arc(bx, by, 7.5 + pulse * 3, 0, Math.PI * 2);
-          ctx.stroke();
-        }
-        ctx.fillStyle = blip.alert ? '#ff5c74' : '#e03e56';
+        ctx.fillStyle = b.kind === 'commander' ? '#ff647c' : '#e44b4b';
         ctx.beginPath();
-        ctx.arc(bx, by, 4.8, 0, Math.PI * 2);
+        ctx.arc(bx, by, b.alert ? 4.2 : 3.2, 0, Math.PI * 2);
         ctx.fill();
       }
     }
 
-    // Center antique-gold Detective Arrowhead pointing North/Forward
-    ctx.fillStyle = '#f2d491';
-    ctx.strokeStyle = '#090d16';
-    ctx.lineWidth = 2;
+    // Player chevron in center
+    ctx.fillStyle = '#ece6da';
     ctx.beginPath();
-    ctx.moveTo(cx, cy - 9.5);
-    ctx.lineTo(cx + 6.5, cy + 6.5);
-    ctx.lineTo(cx, cy + 2.8);
-    ctx.lineTo(cx - 6.5, cy + 6.5);
+    ctx.moveTo(c, c - 5.5);
+    ctx.lineTo(c + 4, c + 4);
+    ctx.lineTo(c, c + 1.8);
+    ctx.lineTo(c - 4, c + 4);
     ctx.closePath();
     ctx.fill();
-    ctx.stroke();
-  }
-
-  private syncDamageArcs(snap: HudSnapshot): void {
-    const activeIds = new Set<number>();
-    for (const arc of snap.damageIndicators) {
-      activeIds.add(arc.id);
-      let el = this.damageArcNodes.get(arc.id);
-      if (!el) {
-        el = document.createElement('div');
-        el.className = 'damage-arc';
-        this.damageArcLayer.appendChild(el);
-        this.damageArcNodes.set(arc.id, el);
-      }
-      el.style.rotate = `${arc.angleDeg.toFixed(1)}deg`;
-      el.style.opacity = Math.max(0, Math.min(1, arc.alpha)).toFixed(3);
-    }
-    for (const [id, el] of this.damageArcNodes) {
-      if (!activeIds.has(id)) {
-        el.remove();
-        this.damageArcNodes.delete(id);
-      }
-    }
-  }
-
-  private clearWorldBars(): void {
-    for (const node of this.enemyBarNodes.values()) {
-      node.remove();
-    }
-    this.enemyBarNodes.clear();
-    for (const el of this.damageArcNodes.values()) {
-      el.remove();
-    }
-    this.damageArcNodes.clear();
-  }
-
-  private syncEnemyBars(snap: HudSnapshot): void {
-    const activeIds = new Set<number>();
-
-    for (const bar of snap.enemyBars) {
-      if (!bar.visible) continue;
-      activeIds.add(bar.id);
-
-      let node = this.enemyBarNodes.get(bar.id);
-      if (!node) {
-        node = document.createElement('div');
-        node.className = 'enemy-world-bar';
-        node.innerHTML = `
-          <span class="enemy-bar-name"></span>
-          <div class="enemy-bar-hp-track"><div class="enemy-bar-hp-fill"></div></div>
-          <div class="enemy-bar-stagger-track"><div class="enemy-bar-stagger-fill"></div></div>
-        `;
-        this.enemyBarsContainer.appendChild(node);
-        this.enemyBarNodes.set(bar.id, node);
-      }
-
-      node.style.insetInlineStart = `${bar.screenX.toFixed(1)}px`;
-      node.style.insetBlockStart = `${bar.screenY.toFixed(1)}px`;
-      node.dataset.staggered = bar.staggered ? 'true' : 'false';
-      node.dataset.telegraph = bar.telegraphing ? 'true' : 'false';
-      node.dataset.marked = bar.marked ? 'true' : 'false';
-
-      const nameEl = node.children[0] as HTMLElement;
-      if (bar.staggered) {
-        nameEl.textContent = `[E] 처형 · ${bar.name}`;
-      } else if (bar.marked) {
-        nameEl.textContent = bar.isMirage ? `[환영] ${bar.name}` : `[약점 노출] ${bar.name}`;
-      } else {
-        nameEl.textContent = bar.name;
-      }
-
-      const hpFill = (node.children[1] as HTMLElement).firstElementChild as HTMLElement;
-      hpFill.style.inlineSize = `${Math.max(0, bar.hpRatio * 100)}%`;
-
-      const stagFill = (node.children[2] as HTMLElement).firstElementChild as HTMLElement;
-      stagFill.style.inlineSize = `${Math.max(0, bar.staggerRatio * 100)}%`;
-    }
-
-    for (const [id, node] of this.enemyBarNodes) {
-      if (!activeIds.has(id)) {
-        node.remove();
-        this.enemyBarNodes.delete(id);
-      }
-    }
   }
 }

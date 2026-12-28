@@ -1,537 +1,252 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="ko">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>SILVERNIA REQUIEM | 실버니아 레퀴엠 — Victorian Revolver &amp; Sabre FPS</title>
-    <meta
-      name="description"
-      content="AAA Victorian Art Nouveau FPS inspired by Silver Palace — Master the Silverium Revolver, Eclipse Duet Dual Revolvers, Quick-Draw Sabre, and Detective Monocle Deduction."
-    />
+    <title>SILVERNIA REQUIEM — Victorian Tactical FPS</title>
     <link
       rel="icon"
       type="image/svg+xml"
-      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Ccircle cx='32' cy='32' r='30' fill='%230c1220' stroke='%23cfa75d' stroke-width='3'/%3E%3Ccircle cx='32' cy='32' r='6' fill='%23cfa75d'/%3E%3Ccircle cx='32' cy='14' r='6' fill='%238be2ff'/%3E%3Ccircle cx='47.6' cy='23' r='6' fill='%23f2d491'/%3E%3Ccircle cx='47.6' cy='41' r='6' fill='%23f2d491'/%3E%3Ccircle cx='32' cy='50' r='6' fill='%238be2ff'/%3E%3Ccircle cx='16.4' cy='41' r='6' fill='%23f2d491'/%3E%3Ccircle cx='16.4' cy='23' r='6' fill='%23f2d491'/%3E%3C/svg%3E"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='14' fill='%23090d14' stroke='%23d2b274' stroke-width='2'/%3E%3Ccircle cx='16' cy='16' r='3' fill='%238ee6ff'/%3E%3C/svg%3E"
     />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
-      href="https://fonts.googleapis.com/css2?family=Cinzel:wght@500;700;900&family=Cormorant+Garamond:ital,wght@0,500;0,700;1,500&family=Noto+Sans+KR:wght@400;500;700&display=swap"
+      href="https://fonts.googleapis.com/css2?family=Cinzel:wght@500;700;800&family=Noto+Sans+KR:wght@300;400;500;700&display=swap"
       rel="stylesheet"
     />
-    <link rel="preload" as="image" href="./assets/silvernia_key_art.jpg" fetchpriority="high" />
   </head>
   <body>
-    <main id="viewport-root">
-      <!-- Live 3D WebGL Canvas -->
-      <canvas id="game-canvas" aria-label="Silvernia Requiem 3D Gameplay Viewport"></canvas>
+    <canvas id="game-canvas"></canvas>
 
-      <!-- Fullscreen Atmospheric & Combat Reactive Vignettes -->
-      <div id="fx-layer" aria-hidden="true">
-        <div id="fx-vignette"></div>
-        <div id="fx-bullet-time"></div>
-        <div id="fx-monocle"></div>
-        <div id="fx-damage"></div>
-        <div id="fx-parry"></div>
-        <div id="fx-execute"></div>
+    <!-- === LIVE 3D TITLE OVERLAY (Clean AAA Left-Anchored Layout) === -->
+    <section id="title-screen" class="screen-overlay is-visible" aria-label="타이틀 화면">
+      <div class="title-vignette"></div>
+      <div class="title-panel">
+        <div class="title-eyebrow">OPERATION · SILVERNIA DISTRICT · 1891</div>
+        <h1 class="title-logo">SILVERNIA<br /><span>REQUIEM</span></h1>
+        <p class="title-tagline">
+          비 내리는 빅토리아 가스등 대로에서 대성당 성소까지 —<br />
+          .455 은장 리볼버와 냉병기 사브르로 돌파하는 1인칭 전술 FPS
+        </p>
+
+        <div class="title-actions">
+          <button id="btn-play" class="btn-primary" type="button">
+            <span>작전 개시</span>
+            <small>DEPLOY MISSION</small>
+          </button>
+          <button id="btn-open-settings" class="btn-secondary" type="button">
+            <span>환경 설정</span>
+            <small>GRAPHICS &amp; CONTROLS</small>
+          </button>
+        </div>
+
+        <div class="title-controls-strip">
+          <span><kbd>WASD</kbd> 이동</span>
+          <span><kbd>SHIFT</kbd> 질주 / 호흡고정</span>
+          <span><kbd>CTRL</kbd> 슬라이드 / 앉기</span>
+          <span><kbd>Q</kbd><kbd>E</kbd> 코너 피킹</span>
+          <span><kbd>RMB</kbd> 3D 정조준</span>
+          <span><kbd>F</kbd> 사브르 근접</span>
+          <span><kbd>1·2·3</kbd> 무장 전환</span>
+          <span><kbd>I</kbd> 무기 점검</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- === MINIMALIST CALL OF DUTY × SILVER PALACE TACTICAL HUD === -->
+    <div id="hud-root" class="hud-root" aria-hidden="true">
+      <!-- Top-Left: Compact Victorian Astrolabe Tactical Radar -->
+      <div class="hud-radar-wrap">
+        <canvas id="hud-radar-canvas" width="144" height="144"></canvas>
       </div>
 
-      <!-- Projected World Enemy Bars & Floating Damage Numbers -->
-      <div id="world-projection-layer" aria-hidden="true">
-        <div id="enemy-bars-container"></div>
-        <div id="floating-damage-container"></div>
+      <!-- Top-Center: Tactical Bearing Compass & Minimal Mission Objective -->
+      <div class="hud-top-center">
+        <div class="hud-compass-shell">
+          <canvas id="hud-compass-canvas" width="420" height="32"></canvas>
+          <div id="hud-compass-readout" class="hud-compass-readout">000° N</div>
+        </div>
+        <div class="hud-objective-bar">
+          <span id="hud-obj-code" class="obj-code">OBJ 01</span>
+          <span id="hud-obj-title" class="obj-title">가스등 대로 돌파</span>
+          <span id="hud-obj-dist" class="obj-dist">38m</span>
+        </div>
       </div>
 
-      <!-- ================================================================ -->
-      <!-- AAA TITLE SCREEN (Silver Palace Victorian Art Nouveau Aesthetic) -->
-      <!-- ================================================================ -->
-      <section id="title-screen" aria-labelledby="game-title">
-        <img
-          id="title-backdrop"
-          src="./assets/silvernia_key_art.jpg"
-          alt="비 내리는 실버니아 대광장에서 은빛 리볼버와 레이피어를 든 빅토리아풍 탐정"
-          width="1920"
-          height="1080"
-          fetchpriority="high"
-        />
-        <div class="title-scrim" aria-hidden="true"></div>
-        <div class="title-frame" aria-hidden="true"></div>
+      <!-- Top-Right: Minimal Kill Feed & Subtle FPS -->
+      <div class="hud-top-right">
+        <div id="hud-fps" class="hud-fps">60 FPS</div>
+        <ul id="hud-killfeed" class="hud-killfeed"></ul>
+      </div>
 
-        <div class="title-content">
-          <p class="title-kicker">CASE FILE NO. 1889 · SILVERNIA METROPOLIS</p>
-          <h1 id="game-title">
-            <span class="title-en">SILVERNIA REQUIEM</span>
-            <span class="title-ko">실버니아 레퀴엠</span>
-          </h1>
-          <p class="title-tagline">
-            비 젖은 아르누보의 밤, 정밀 리볼버·쌍리볼버 건카타·고속 발도 사브르와<br />
-            탐정 모노클 추리로 유리구두 신디케이트의 음모를 꿰뚫는 빅토리아 FPS.
-          </p>
+      <!-- Sector Briefing Banner (upper-mid, never covers center reticle) -->
+      <div id="hud-banner" class="hud-banner">
+        <div id="hud-banner-title" class="hud-banner-title"></div>
+        <div id="hud-banner-sub" class="hud-banner-sub"></div>
+      </div>
 
-          <nav class="title-actions" aria-label="메인 메뉴">
-            <div class="title-play-row">
-              <button type="button" id="btn-play" class="btn-victorian btn-primary">
-                <span class="btn-label">스토리 작전 개시</span>
-                <span class="btn-sub">5-ACT CAMPAIGN</span>
-              </button>
-              <button type="button" id="btn-endless" class="btn-victorian btn-silver">
-                <span class="btn-label">무한 야경</span>
-                <span class="btn-sub">ENDLESS ARENA</span>
-              </button>
-            </div>
-            <div class="title-secondary-row">
-              <button type="button" id="btn-dossier" class="btn-victorian btn-ghost">
-                무장 도감 · 조작법
-              </button>
-              <button type="button" id="btn-settings" class="btn-victorian btn-ghost">
-                환경 설정
-              </button>
-            </div>
-          </nav>
+      <!-- Center Tactical Reticle, Double-X Hitmarker, Directional Damage Arcs -->
+      <div class="hud-center-layer">
+        <div id="damage-arc-layer" class="damage-arc-layer"></div>
 
-          <aside class="detective-preview-card" aria-label="주인공 탐정 프로필">
-            <img
-              src="./assets/detective_portrait.jpg"
-              alt="실버니아 수석 탐정 줄리안 반스 초상화"
-              width="384"
-              height="512"
-              class="preview-portrait"
-            />
-            <div class="preview-meta">
-              <span class="preview-tag">AGENT · CHIEF DETECTIVE</span>
-              <strong class="preview-name">줄리안 반스 (Julian Vance)</strong>
-              <span class="preview-weapons">ARGENTUM VI · ECLIPSE DUET 쌍리볼버 · NOCTURNE 검</span>
-            </div>
-          </aside>
-        </div>
-      </section>
-
-      <!-- ================================================================ -->
-      <!-- IN-GAME SILVER PALACE × CALL OF DUTY TACTICAL HUD                -->
-      <!-- ================================================================ -->
-      <section id="hud-layer" hidden aria-label="전투 HUD">
-        <!-- Top-Left: Art Nouveau Astrolabe Tactical Minimap Radar -->
-        <div id="hud-radar" class="hud-radar" aria-hidden="true">
-          <canvas id="hud-radar-canvas" class="hud-radar-canvas" width="224" height="224"></canvas>
-          <span class="radar-ring-label">RADAR</span>
+        <div id="crosshair" class="crosshair">
+          <span class="ch-tick ch-top"></span>
+          <span class="ch-tick ch-bottom"></span>
+          <span class="ch-tick ch-left"></span>
+          <span class="ch-tick ch-right"></span>
+          <span class="ch-dot"></span>
         </div>
 
-        <!-- Top-Left (Beside Radar): Act, Clues & Buffs -->
-        <header class="hud-act-panel">
-          <div class="act-eyebrow">
-            <span id="hud-wave-counter">ACT 1 / 5</span>
-            <span class="act-sep" aria-hidden="true">◆</span>
-            <span id="hud-fps">60 FPS</span>
-          </div>
-          <h2 id="hud-wave-title" class="act-title">ACT I · 빗속의 추격</h2>
-          <div class="act-meta-row">
-            <span class="act-remaining">잔여 표적 <strong id="hud-enemies-left">0</strong></span>
-            <span class="act-clues">증거 단서 <strong id="hud-clues-count">0 / 3</strong></span>
-          </div>
-          <div id="hud-buff-strip" class="hud-buff-strip"></div>
-        </header>
-
-        <!-- Top-Center: Call of Duty Tactical Bearing Compass Strip -->
-        <div id="hud-compass" class="hud-compass" aria-hidden="true">
-          <canvas id="hud-compass-canvas" class="hud-compass-canvas" width="832" height="68"></canvas>
-          <div class="compass-heading-pill">
-            <span class="compass-caret"></span>
-            <strong id="hud-heading-deg">000° N</strong>
-          </div>
+        <div id="hitmarker" class="hitmarker">
+          <span class="hm-leg hm-tl"></span>
+          <span class="hm-leg hm-tr"></span>
+          <span class="hm-leg hm-bl"></span>
+          <span class="hm-leg hm-br"></span>
         </div>
 
-        <!-- Top-Center (Below Compass): Dynamic Boss Bar (Huntsman Mid-Boss / Lady Cinder Final Boss) -->
-        <div id="hud-boss-bar" class="boss-bar" hidden>
-          <img
-            id="boss-portrait-img"
-            src="./assets/lady_cinder_boss.jpg"
-            alt="보스 초상화"
-            width="120"
-            height="160"
-            class="boss-portrait"
-          />
-          <div class="boss-bar-body">
-            <div class="boss-header">
-              <div>
-                <span id="boss-phase-badge" class="boss-phase-badge">PHASE I</span>
-                <strong id="boss-name" class="boss-name">레이디 신더</strong>
-                <span id="boss-subtitle" class="boss-subtitle">유리구두의 공작부인</span>
-              </div>
-              <span id="boss-hp-text" class="boss-hp-text">1450 / 1450</span>
-            </div>
-            <div class="boss-hp-track">
-              <div id="boss-hp-fill" class="boss-hp-fill"></div>
-            </div>
-            <div class="boss-stagger-track">
-              <div id="boss-stagger-fill" class="boss-stagger-fill"></div>
-            </div>
+        <div id="hud-aim-target" class="hud-aim-target"></div>
+
+        <div id="reload-bar-wrap" class="reload-bar-wrap">
+          <div class="reload-track">
+            <div id="reload-sweet" class="reload-sweet"></div>
+            <div id="reload-cursor" class="reload-cursor"></div>
           </div>
+          <div class="reload-hint"><kbd>R</kbd> 고속 재장전</div>
         </div>
 
-        <!-- Top-Right: Style Rank, Score & Combat Event Feed -->
-        <aside class="hud-style-panel" aria-label="스타일 랭크">
-          <div class="style-rank-wrap">
-            <span id="hud-style-rank" class="style-rank-letter" data-rank="D">D</span>
-            <div class="style-rank-info">
-              <span id="hud-style-label" class="style-rank-label">DETECTIVE</span>
-              <div class="style-meter-track">
-                <div id="hud-style-fill" class="style-meter-fill"></div>
-              </div>
-            </div>
-          </div>
-          <div class="style-score-row">
-            <span>SCORE</span>
-            <strong id="hud-score">0</strong>
-          </div>
-        </aside>
-
-        <ul id="combat-feed" class="combat-feed" aria-live="polite"></ul>
-
-        <!-- Center: Directional Damage Arcs, Dynamic Reticle, 4-State CoD Hitmarker & Prompts -->
-        <div id="hud-center" aria-hidden="true">
-          <div id="damage-arc-layer" class="damage-arc-layer"></div>
-
-          <div id="crosshair" class="crosshair">
-            <span class="ch-tick ch-top"></span>
-            <span class="ch-tick ch-right"></span>
-            <span class="ch-tick ch-bottom"></span>
-            <span class="ch-tick ch-left"></span>
-            <span class="ch-dot"></span>
-          </div>
-
-          <div id="hitmarker" class="hitmarker">
-            <span class="hm-line hm-1"></span>
-            <span class="hm-line hm-2"></span>
-            <span class="hm-line hm-3"></span>
-            <span class="hm-line hm-4"></span>
-            <span class="hm-echo hm-e1"></span>
-            <span class="hm-echo hm-e2"></span>
-            <span class="hm-echo hm-e3"></span>
-            <span class="hm-echo hm-e4"></span>
-          </div>
-
-          <div id="ads-breath-hint" class="ads-breath-hint" hidden>
-            <kbd>SHIFT</kbd> <span id="ads-breath-text">호흡 고정 (STEADY AIM)</span>
-          </div>
-
-          <div id="active-reload-bar" class="active-reload-bar" hidden>
-            <div class="reload-track">
-              <div id="reload-sweet-zone" class="reload-sweet-zone"></div>
-              <div id="reload-cursor" class="reload-cursor"></div>
-            </div>
-            <span class="reload-hint">[R] 은빛 구간에서 눌러 실버리움 은탄 장전</span>
-          </div>
-
-          <div id="execute-prompt" class="execute-prompt" hidden>
-            <kbd>E</kbd>
-            <span id="execute-prompt-text">고속 발도 처형 · SILVER EXECUTION</span>
-          </div>
-
-          <div id="clue-prompt" class="clue-prompt" hidden>
-            <kbd>G</kbd>
-            <span id="clue-prompt-text">증거 조사 · CLUE DEDUCTION</span>
-          </div>
+        <div id="ads-breath-hint" class="ads-breath-hint">
+          <kbd>SHIFT</kbd> 호흡 고정 (STEADY)
         </div>
+      </div>
 
-        <!-- Center-Upper: CoD Combat Medal Banner, Announcements & Boss Cut-in -->
-        <div id="hud-medal" class="hud-medal" hidden aria-hidden="true">
-          <span class="medal-crest">✦</span>
-          <div class="medal-text">
-            <strong id="medal-title" class="medal-title">HEADSHOT</strong>
-            <span id="medal-sub" class="medal-sub">정밀 급소 사살</span>
-          </div>
+      <!-- Bottom-Left: Minimal Vitality & Tactical Posture -->
+      <div class="hud-bottom-left">
+        <div class="hud-posture-row">
+          <span id="hud-posture-pill" class="posture-pill">STAND</span>
+          <span id="hud-lean-pill" class="lean-pill"></span>
         </div>
-
-        <div id="hud-announcement" class="hud-announcement" hidden>
-          <p id="announcement-title" class="announcement-title"></p>
-          <p id="announcement-sub" class="announcement-sub"></p>
+        <div class="hud-vital-shell">
+          <div class="vital-track">
+            <div id="hud-hp-fill" class="vital-fill"></div>
+          </div>
+          <span id="hud-hp-num" class="vital-num">100</span>
         </div>
-
-        <div id="boss-cutin" class="boss-cutin" hidden aria-hidden="true">
-          <img
-            id="cutin-art-img"
-            src="./assets/lady_cinder_boss.jpg"
-            alt=""
-            width="420"
-            height="560"
-            class="cutin-art"
-          />
-          <div class="cutin-text">
-            <span id="cutin-tag" class="cutin-tag">DARK FAIRY TALE · BOSS ENCOUNTER</span>
-            <strong id="cutin-name" class="cutin-name">LADY CINDER</strong>
-            <span id="cutin-ko" class="cutin-ko">유리구두의 공작부인 · 레이디 신더</span>
-          </div>
+        <div class="stamina-track">
+          <div id="hud-stamina-fill" class="stamina-fill"></div>
         </div>
+      </div>
 
-        <!-- Bottom-Left: Silver Palace Detective Portrait + Vitality, Focus, Posture, Monocle & Dash -->
-        <div class="hud-status-panel">
-          <div id="hud-portrait-frame" class="hud-portrait-frame">
-            <img
-              src="./assets/detective_portrait.jpg"
-              alt="탐정 상태 초상화"
-              width="120"
-              height="160"
-              class="hud-portrait-img"
-            />
-            <span id="hud-bullet-badge" class="bullet-time-badge" hidden>RESONANCE</span>
-          </div>
-
-          <div class="hud-bars">
-            <div class="bar-label-row">
-              <span class="bar-title">VITALITY <span id="hud-posture-pill" class="posture-pill" hidden>SPRINT</span></span>
-              <strong id="hud-hp-text">100 / 100</strong>
-            </div>
-            <div class="bar-track bar-hp-track">
-              <div id="hud-hp-fill" class="bar-fill bar-hp-fill"></div>
-            </div>
-
-            <div class="bar-label-row">
-              <span class="bar-title">SILVERIUM FOCUS <kbd>C</kbd></span>
-              <strong id="hud-focus-text">55%</strong>
-            </div>
-            <div class="bar-track bar-focus-track">
-              <div id="hud-focus-fill" class="bar-fill bar-focus-fill"></div>
-            </div>
-
-            <div class="dash-row">
-              <span class="dash-label">STEP <kbd>SHIFT</kbd></span>
-              <div class="dash-pips">
-                <span id="dash-pip-0" class="dash-pip"></span>
-                <span id="dash-pip-1" class="dash-pip"></span>
-                <span id="dash-pip-2" class="dash-pip" hidden></span>
-              </div>
-              <span id="monocle-chip" class="monocle-chip" data-ready="true">
-                <kbd>V</kbd> 스캔
-              </span>
-            </div>
-          </div>
+      <!-- Bottom-Right: Minimalist Weapon Readout & Brass Cylinder -->
+      <div class="hud-bottom-right">
+        <div class="stance-tabs">
+          <span id="tab-revolver" class="stance-tab is-active"><kbd>1</kbd> .455</span>
+          <span id="tab-dual" class="stance-tab"><kbd>2</kbd> TWIN</span>
+          <span id="tab-sabre" class="stance-tab"><kbd>3</kbd> SABRE</span>
         </div>
-
-        <!-- Bottom-Right: 3-Stance Selector, Revolving Cylinder & Action Belt -->
-        <div class="hud-weapon-panel">
-          <div class="stance-tabs" aria-hidden="true">
-            <span id="tab-revolver" class="stance-tab" data-active="true"><kbd>1</kbd> ARGENTUM</span>
-            <span id="tab-dual" class="stance-tab" data-active="false"><kbd>2</kbd> ECLIPSE DUET</span>
-            <span id="tab-sabre" class="stance-tab" data-active="false"><kbd>3</kbd> NOCTURNE</span>
-          </div>
-
-          <div class="weapon-header">
-            <div class="weapon-titles">
-              <span id="hud-stance-tag" class="weapon-stance-tag">REVOLVER MAIN</span>
-              <strong id="hud-weapon-name" class="weapon-name">ARGENTUM VI</strong>
-            </div>
-            <div class="ammo-readout">
+        <div class="weapon-readout">
+          <svg id="cylinder-svg" class="cylinder-svg" viewBox="0 0 64 64" aria-hidden="true">
+            <circle cx="32" cy="32" r="28" fill="rgba(12,15,22,0.72)" stroke="rgba(196,168,112,0.45)" stroke-width="1.5" />
+            <circle cx="32" cy="32" r="5" fill="rgba(196,168,112,0.35)" />
+            <g id="cylinder-chambers"></g>
+          </svg>
+          <div class="ammo-block">
+            <div id="hud-weapon-name" class="weapon-name">ARGENTUM .455</div>
+            <div class="ammo-numbers">
               <span id="hud-ammo-cur" class="ammo-cur">6</span>
               <span class="ammo-sep">/</span>
-              <span id="hud-ammo-max" class="ammo-max">6</span>
+              <span id="hud-ammo-res" class="ammo-res">48</span>
             </div>
           </div>
-
-          <div class="weapon-body">
-            <svg
-              id="hud-cylinder-svg"
-              class="cylinder-svg"
-              viewBox="0 0 100 100"
-              width="74"
-              height="74"
-              aria-hidden="true"
-            >
-              <circle cx="50" cy="50" r="45" class="cyl-outer" />
-              <circle cx="50" cy="50" r="39" class="cyl-rim" />
-              <g id="hud-cylinder-rotor" transform="rotate(0 50 50)">
-                <circle cx="50" cy="50" r="10" class="cyl-axle" />
-                <circle id="cyl-slot-0" cx="50" cy="22" r="9.5" class="cyl-slot" />
-                <circle id="cyl-slot-1" cx="74.2" cy="36" r="9.5" class="cyl-slot" />
-                <circle id="cyl-slot-2" cx="74.2" cy="64" r="9.5" class="cyl-slot" />
-                <circle id="cyl-slot-3" cx="50" cy="78" r="9.5" class="cyl-slot" />
-                <circle id="cyl-slot-4" cx="25.8" cy="64" r="9.5" class="cyl-slot" />
-                <circle id="cyl-slot-5" cx="25.8" cy="36" r="9.5" class="cyl-slot" />
-              </g>
-            </svg>
-
-            <ul class="action-hints">
-              <li><kbd>LMB</kbd><span id="hint-lmb">정밀 사격</span></li>
-              <li><kbd>RMB</kbd><span id="hint-rmb">3D 정조준</span></li>
-              <li><kbd>Q</kbd><span id="hint-q">패닝 속사</span></li>
-              <li><kbd>F</kbd><span>고속 패링</span></li>
-              <li><kbd>CTRL</kbd><span>슬라이드</span></li>
-              <li><kbd>I</kbd><span>무기 점검</span></li>
-            </ul>
-          </div>
         </div>
-      </section>
-
-      <!-- ================================================================ -->
-      <!-- NATIVE <dialog> MODALS (Modern Web Guidance Compliant)           -->
-      <!-- ================================================================ -->
-      <dialog id="pause-dialog" aria-labelledby="pause-title">
-        <div class="modal-ornament">
-          <p class="modal-kicker">INVESTIGATION PAUSED</p>
-          <h1 id="pause-title" class="modal-title">작전 일시정지</h1>
-          <p class="modal-desc">
-            커서를 다시 잠그고 실버니아 광장으로 복귀하거나 설정을 조정하세요.
-          </p>
-          <div class="modal-actions-stack">
-            <button type="button" id="btn-resume" class="btn-victorian btn-primary" autofocus>
-              작전 재개 (RESUME)
-            </button>
-            <button type="button" id="btn-pause-dossier" class="btn-victorian btn-ghost">
-              무장 도감 · 조작법
-            </button>
-            <button type="button" id="btn-pause-settings" class="btn-victorian btn-ghost">
-              환경 설정
-            </button>
-            <button type="button" id="btn-restart" class="btn-victorian btn-ghost">
-              처음부터 다시 시작
-            </button>
-            <button type="button" id="btn-to-title" class="btn-victorian btn-danger">
-              타이틀 화면으로
-            </button>
-          </div>
+        <div class="weapon-micro-hints">
+          <span><kbd>Q/E</kbd> 피킹</span>
+          <span><kbd>F</kbd> 사브르</span>
+          <span><kbd>X</kbd> 패닝</span>
+          <span><kbd>I</kbd> 점검</span>
         </div>
-      </dialog>
+      </div>
+    </div>
 
-      <dialog id="dossier-dialog" closedby="any" aria-labelledby="dossier-title">
-        <div class="modal-ornament modal-wide">
-          <p class="modal-kicker">DETECTIVE ARCHIVE · SILVERNIA</p>
-          <h1 id="dossier-title" class="modal-title">무장 도감 &amp; 탐정 전투 교범</h1>
-
-          <div class="dossier-grid">
-            <article class="dossier-card">
-              <h2>[1] ARGENTUM VI · 실버 리볼버</h2>
-              <ul>
-                <li><strong>3D 트리튬 아이언사이트 (RMB) &amp; 호흡 고정 (SHIFT)</strong> — 야광 가늠쇠로 정밀 헤드샷을 노리고, 조준 중 SHIFT로 흔들림을 완벽히 잠급니다.</li>
-                <li><strong>액티브 리로드 (R → 은빛 구간 R) &amp; 리로드 캔슬</strong> — 은탄 6발 장전, 약실 장전(74%) 이후 발사 시 즉시 리로드 캔슬!</li>
-              </ul>
-            </article>
-
-            <article class="dossier-card">
-              <h2>[2] ECLIPSE DUET · 쌍리볼버 (12발)</h2>
-              <ul>
-                <li><strong>교대 속사 (LMB) &amp; 동시 쌍발 (RMB)</strong> — 은빛과 흑요석 쌍리볼버로 폭풍 같은 화력을 퍼붓습니다.</li>
-                <li><strong>건카타 연사 (Q)</strong> — 남은 12발을 초고속 교대 난사합니다.</li>
-              </ul>
-            </article>
-
-            <article class="dossier-card">
-              <h2>[3] NOCTURNE · 고속 발도 사브르</h2>
-              <ul>
-                <li><strong>3단 검술 &amp; 검기 해방</strong> — 3타 콤보 시 광장을 관통하는 <strong>실버리움 초승달 검기</strong>를 발사합니다!</li>
-                <li><strong>고속 패링 (F) &amp; 처형 (E)</strong> — 모든 무기 상태에서 즉시 발도해 탄환 반사·근접 패링·처형 연계.</li>
-              </ul>
-            </article>
-
-            <article class="dossier-card">
-              <h2>전술 기동 (CoD Tac-Move) &amp; 탐정 모노클</h2>
-              <ul>
-                <li><strong>전술 질주 (W+SHIFT) &amp; 택티컬 슬라이드 (CTRL / X)</strong> — 질주 중 슬라이드 시 42° 택-스탠스로 사격 가능, 도중 <kbd>SPACE</kbd>로 슬라이드 캔슬 도약!</li>
-                <li><strong>모노클 스캔 (V) &amp; 증거품 추리 (G)</strong> — 7초간 약점 노출(+25%) 및 환영 분신 간파, 황금 증거품 조사로 영구 강화.</li>
-              </ul>
-            </article>
-
-            <article class="dossier-card dossier-full">
-              <h2>기동 &amp; 단축키 요약</h2>
-              <div class="controls-pill-grid">
-                <span><kbd>WASD</kbd> 이동</span>
-                <span><kbd>SHIFT</kbd> 질주 · 스텝 · 호흡고정</span>
-                <span><kbd>CTRL / X</kbd> 앉기 · 슬라이드</span>
-                <span><kbd>SPACE</kbd> 도약 · 슬라이드 캔슬</span>
-                <span><kbd>1 / 2 / 3</kbd> 무기 스탠스</span>
-                <span><kbd>R</kbd> 액티브 리로드</span>
-                <span><kbd>C</kbd> 불릿 타임</span>
-                <span><kbd>V</kbd> 모노클 스캔</span>
-                <span><kbd>G</kbd> 증거 조사</span>
-                <span><kbd>I / T</kbd> 무기 점검</span>
-              </div>
-            </article>
-          </div>
-
-          <form method="dialog" class="modal-footer">
-            <button type="submit" value="close" class="btn-victorian btn-primary" autofocus>확인 · 닫기</button>
-          </form>
+    <!-- === PAUSE OVERLAY === -->
+    <section id="pause-screen" class="screen-overlay" aria-label="일시정지">
+      <div class="modal-card">
+        <div class="modal-eyebrow">OPERATION PAUSED</div>
+        <h2 class="modal-heading">작전 일시정지</h2>
+        <div class="modal-actions">
+          <button id="btn-resume" class="btn-primary" type="button"><span>작전 복귀</span></button>
+          <button id="btn-pause-settings" class="btn-secondary" type="button"><span>환경 설정</span></button>
+          <button id="btn-restart" class="btn-secondary" type="button"><span>처음부터 재시작</span></button>
+          <button id="btn-return-title" class="btn-ghost" type="button">타이틀로 돌아가기</button>
         </div>
-      </dialog>
+      </div>
+    </section>
 
-      <dialog id="settings-dialog" closedby="any" aria-labelledby="settings-title">
-        <div class="modal-ornament">
-          <p class="modal-kicker">CALIBRATION</p>
-          <h1 id="settings-title" class="modal-title">환경 설정</h1>
-
-          <div class="settings-list">
-            <label class="setting-row" for="set-sensitivity">
-              <span>마우스 감도 <strong id="val-sensitivity">1.00</strong></span>
-              <input id="set-sensitivity" type="range" min="0.3" max="2.5" step="0.05" value="1.0" />
-            </label>
-
-            <label class="setting-row" for="set-volume">
-              <span>마스터 음량 <strong id="val-volume">72%</strong></span>
-              <input id="set-volume" type="range" min="0" max="1" step="0.02" value="0.72" />
-            </label>
-
-            <label class="setting-row" for="set-fov">
-              <span>시야각 (FOV) <strong id="val-fov">75°</strong></span>
-              <input id="set-fov" type="range" min="65" max="100" step="1" value="75" />
-            </label>
-
-            <label class="setting-row" for="set-quality">
-              <span>그래픽 품질 (GRAPHICS PRESET)</span>
-              <select id="set-quality" class="setting-select">
-                <option value="ultra" selected>ULTRA · 실시간 수면 반사 + 시네마틱 셰이더</option>
-                <option value="high">HIGH · 균형형 HDR + 블룸</option>
-                <option value="performance">PERFORMANCE · 고속 프레임</option>
-              </select>
-            </label>
-
-            <label class="setting-toggle" for="set-reflections">
-              <span>실시간 젖은 석판 반사 (Planar Reflections)</span>
-              <input id="set-reflections" type="checkbox" checked />
-            </label>
-
-            <label class="setting-toggle" for="set-bloom">
-              <span>실버리움 블룸 (Post-Processing Bloom)</span>
-              <input id="set-bloom" type="checkbox" checked />
-            </label>
-          </div>
-
-          <form method="dialog" class="modal-footer">
-            <button type="submit" value="close" class="btn-victorian btn-primary" autofocus>적용 및 닫기</button>
-          </form>
+    <!-- === MISSION COMPLETE / KIA RESULT OVERLAY === -->
+    <section id="result-screen" class="screen-overlay" aria-label="작전 결과">
+      <div class="modal-card">
+        <div id="result-eyebrow" class="modal-eyebrow">MISSION ACCOMPLISHED</div>
+        <h2 id="result-title" class="modal-heading">작전 완료</h2>
+        <p id="result-sub" class="modal-sub">신디케이트 지휘부를 제압하고 대성당 성소를 확보했습니다.</p>
+        <div class="result-grid">
+          <div class="stat-cell"><span>처치</span><strong id="stat-kills">0</strong></div>
+          <div class="stat-cell"><span>헤드샷</span><strong id="stat-headshots">0</strong></div>
+          <div class="stat-cell"><span>명중률</span><strong id="stat-accuracy">0%</strong></div>
+          <div class="stat-cell"><span>사브르 처치</span><strong id="stat-melee">0</strong></div>
+          <div class="stat-cell"><span>패링 성공</span><strong id="stat-parries">0</strong></div>
+          <div class="stat-cell"><span>소요 시간</span><strong id="stat-time">00:00</strong></div>
         </div>
-      </dialog>
-
-      <dialog id="result-dialog" aria-labelledby="result-title">
-        <div class="modal-ornament modal-result">
-          <p id="result-kicker" class="modal-kicker">CASE REPORT</p>
-          <h1 id="result-title" class="modal-title">사건 종결</h1>
-          <p id="result-subtitle" class="modal-desc"></p>
-
-          <div class="result-rank-banner">
-            <span>PEAK STYLE RANK</span>
-            <strong id="result-rank">S</strong>
-          </div>
-
-          <dl class="result-stats">
-            <div><dt>최종 점수</dt><dd id="stat-score">0</dd></div>
-            <div><dt>처치 수</dt><dd id="stat-kills">0</dd></div>
-            <div><dt>치명타 / 헤드샷</dt><dd id="stat-headshots">0</dd></div>
-            <div><dt>완벽 패링 &amp; 반사</dt><dd id="stat-parries">0</dd></div>
-            <div><dt>고속 발도 처형</dt><dd id="stat-executions">0</dd></div>
-            <div><dt>발견한 증거 단서</dt><dd id="stat-clues">0 / 3</dd></div>
-            <div><dt>완벽 액티브 리로드</dt><dd id="stat-reloads">0</dd></div>
-            <div><dt>작전 시간</dt><dd id="stat-time">00:00</dd></div>
-          </dl>
-
-          <div class="modal-actions-row">
-            <button type="button" id="btn-result-replay" class="btn-victorian btn-primary" autofocus>
-              다시 도전 (PLAY AGAIN)
-            </button>
-            <button type="button" id="btn-result-title" class="btn-victorian btn-ghost">
-              타이틀 화면
-            </button>
-          </div>
+        <div class="modal-actions">
+          <button id="btn-play-again" class="btn-primary" type="button"><span>다시 투입</span></button>
+          <button id="btn-result-title" class="btn-secondary" type="button"><span>타이틀로</span></button>
         </div>
-      </dialog>
-    </main>
+      </div>
+    </section>
+
+    <!-- === NATIVE MODAL SETTINGS DIALOG === -->
+    <dialog id="settings-dialog" class="settings-dialog" closedby="any" aria-labelledby="settings-title">
+      <div class="settings-inner">
+        <h1 id="settings-title" class="settings-title">환경 설정 · SETTINGS</h1>
+
+        <div class="setting-row">
+          <label for="set-quality">그래픽 프리셋</label>
+          <select id="set-quality">
+            <option value="ultra">ULTRA (GTAO + 풀 PBR)</option>
+            <option value="high" selected>HIGH (권장 · GTAO + Bloom)</option>
+            <option value="performance">PERFORMANCE (고프레임)</option>
+          </select>
+        </div>
+
+        <div class="setting-row">
+          <label for="set-sens">마우스 감도 <em id="val-sens">1.0x</em></label>
+          <input id="set-sens" type="range" min="0.3" max="2.2" step="0.1" value="1.0" />
+        </div>
+
+        <div class="setting-row">
+          <label for="set-fov">시야각 (FOV) <em id="val-fov">76°</em></label>
+          <input id="set-fov" type="range" min="65" max="95" step="1" value="76" />
+        </div>
+
+        <div class="setting-row">
+          <label for="set-vol">마스터 볼륨 <em id="val-vol">72%</em></label>
+          <input id="set-vol" type="range" min="0" max="1" step="0.05" value="0.72" />
+        </div>
+
+        <div class="setting-row setting-check">
+          <label for="set-ao">실시간 GTAO 접지 음영</label>
+          <input id="set-ao" type="checkbox" checked />
+        </div>
+
+        <div class="setting-row setting-check">
+          <label for="set-bloom">시네마틱 광원 블룸</label>
+          <input id="set-bloom" type="checkbox" checked />
+        </div>
+
+        <form method="dialog" class="settings-footer">
+          <button value="close" class="btn-primary" autofocus>적용 및 닫기</button>
+        </form>
+      </div>
+    </dialog>
 
     <script type="module" src="/src/main.ts"></script>
   </body>
